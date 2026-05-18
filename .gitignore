@@ -1,0 +1,5 @@
+*.Rmd
+.Rproj.user/
+*.csv
+*.xlsx
+*.Rproj
