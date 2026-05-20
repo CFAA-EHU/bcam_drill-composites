@@ -79,3 +79,62 @@ plt.show()
 
 
 # %%
+
+#Get the statistics from different phases
+
+def general_features(data, vars):
+    features = {}
+    for var in vars:
+        features[f'{var}_mean'] = data[var].mean()
+        features[f'{var}_std'] = data[var].std()
+        features[f'{var}_min'] = data[var].min()
+        features[f'{var}_max'] = data[var].max()
+        features[f'{var}_rms'] = np.sqrt(np.mean(data[var]**2))
+    return features
+
+
+def window_features(data, vars, window):
+    features = []
+    n = len(data)
+
+    for i in range(0 , n - window + 1, window):
+        slice = data.iloc[i : i + window]
+        feat = {}
+
+        feat['t_start'] = slice['t'].iloc[0]
+        feat['t_end'] = slice['t'].iloc[-1]
+
+        for var in vars:
+            x = slice[var]
+
+            feat[f'{var}_mean'] = x.mean()
+            feat[f'{var}_std'] = x.std()
+            feat[f'{var}_max'] = x.max()
+            feat[f'{var}_min'] = x.min()
+            feat[f'{var}_range'] = x.max() - x.min()
+            feat[f'{var}_rms'] = np.sqrt(np.mean(x**2))
+            feat[f'{var}_slope'] = x.diff().mean()
+        features.append(feat)
+
+    return pd.DataFrame(features)
+
+
+
+
+
+        
+
+# %%
+
+vars = ['Fx', 'Fy', 'Fz']
+df_feat = window_features(df_raw_ic, vars, window= 500)
+
+# %%
+
+t_mean = (df_feat['t_start'] + df_feat['t_end']) * 0.5
+
+fig, ax = plt.subplots()
+ax.plot(t_mean, df_feat['Fz_mean'])
+plt.show()
+
+# %%
