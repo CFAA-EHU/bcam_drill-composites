@@ -47,12 +47,6 @@ plt.plot(df_k['t'], df_k['Fz'])
 plt.show()
 
 # %%
-# ==== Plot windows ====
-win = scipy.signal.get_window(('tukey', 0.25), Nx=1024)
-plt.plot(win)
-plt.show()
-
-# %%
 # ==== Analysis of Force ====
 dt = df_k.loc[1, 't'] - df_k.loc[0, 't']
 data = df_k.loc[(df_k['t']>42) & (df_k['t']<48)]
@@ -67,7 +61,10 @@ data = data[['Aceleracion_x', 'Aceleracion_y', 'Aceleracion_z']].values
 # %%
 # === Plots ====
 # Time series
-plt.plot(data, label=['x', 'y', 'z'])
+plt.plot(
+    data,
+    label=['x', 'y', 'z'],
+)
 plt.legend()
 plt.show()
 
@@ -75,8 +72,8 @@ plt.show()
 freqs = np.fft.rfftfreq(data.shape[0], dt)
 plt.plot(
     freqs/1000,
-    np.abs(np.fft.rfft(data[:, :2], axis=0)),
-    label=['x', 'y']
+    np.abs(np.fft.rfft(data[:, :], axis=0)),
+    label=['x', 'y', 'z']
 )
 plt.xlabel('Frequency (kHz)')
 plt.legend()
@@ -98,6 +95,41 @@ plt.pcolormesh(
     t, f/1000, np.log2(Sxx[:, 2, :]), shading='gouraud')
 plt.ylabel('Frequency [kHz]')
 plt.xlabel('Time [s]')
+plt.show()
+
+
+
+# %%
+# ==== Plot windows ====
+win = scipy.signal.get_window(('tukey', 0.25), Nx=1024)
+plt.plot(win)
+plt.show()
+
+# %%
+# ==== Frequency filter (design) ====
+cutoff = 20
+numtaps = 2**9
+b = scipy.signal.firwin(
+    numtaps=numtaps,
+    # width=0.2*cutoff,
+    cutoff=cutoff,
+    window=('kaiser', 1.),
+    fs=1/dt,
+)
+w, h = scipy.signal.freqz(
+    b, 1, worN=np.linspace(0, 4*cutoff, 512), fs=1/dt)
+plt.plot(w, np.abs(h))
+plt.show()
+
+# %%
+k = 2
+data_filt = scipy.signal.lfilter(
+    b, [1], data, axis=0)
+plt.plot(
+    np.diff(data_filt[numtaps//2:, k], n=1)/(dt),
+    label='Filtered')
+plt.plot(data[:, k], label='Original')
+plt.legend()
 plt.show()
 
 # %%
