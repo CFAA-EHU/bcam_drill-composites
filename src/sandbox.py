@@ -8,13 +8,30 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 # %%
-# Load Data for cutting forces
+# ==== Load data ====
+ptrn = re.compile(
+    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<test>\d+)_P\d+_C(?P<col>\d+)')
+
 folder = os.path.join('data')
-file = os.listdir(folder)
+def get_files(sensor:str, tool:int, col:int = None):
+    file = os.listdir(folder)
+    file = [f for f in file if ptrn.match(f)]
+    file = [f for f in file if ptrn.match(f).group('sensor') == sensor]
+    file = [f for f in file if ptrn.match(f).group('test') == str(tool)]
+    if col is not None:
+        file = [f for f in file if ptrn.match(f).group('col') == str(col)]
+    else:
+        file = sorted(file, key = lambda f: int(ptrn.match(f).group('col')))
+    return file
 
-df_ic = pd.read_csv(os.path.join(folder, file[0]))
-df_lc = pd.read_csv(os.path.join(folder, file[3]))
+df_ic = pd.read_csv(
+    os.path.join(folder, get_files('Kistler', 2)[0]))
+df_lc = pd.read_csv(
+    os.path.join(folder, get_files('Kistler', 3)[0]))
 
+# Remove columns 'Archivo' and 'Clasificacion'
+df_ic = df_ic.drop(columns=['Archivo', 'Clasificacion'])
+df_lc = df_lc.drop(columns=['Archivo', 'Clasificacion'])
 
 # %%
 # Median scaling to data visualization
@@ -45,7 +62,6 @@ df_raw_ic = df_ic[(df_ic['t'] >20) & (df_ic['t'] < 25)]
 # Final col
 df_filt_lc = scaled_df_lc[(scaled_df_lc['t'] > 20) & (scaled_df_lc['t'] < 25)].copy()
 df_raw_lc = df_lc[(df_lc['t'] > 20) & (df_lc['t'] < 25)].copy()
-
 
 
 #%% 
