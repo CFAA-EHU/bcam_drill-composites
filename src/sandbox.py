@@ -24,10 +24,14 @@ def get_files(sensor:str, tool:int, col:int = None):
         file = sorted(file, key = lambda f: int(ptrn.match(f).group('col')))
     return file
 
+
+# ic = columna inicial
+# lc = ultima columna
+
 df_ic = pd.read_csv(
     os.path.join(folder, get_files('Kistler', 2)[0]))
 df_lc = pd.read_csv(
-    os.path.join(folder, get_files('Kistler', 3)[0]))
+    os.path.join(folder, get_files('Kistler', 2)[0]))
 
 # Remove columns 'Archivo' and 'Clasificacion'
 df_ic = df_ic.drop(columns=['Archivo', 'Clasificacion'])
@@ -130,24 +134,93 @@ def window_features(data, vars, window):
         features.append(feat)
 
     return pd.DataFrame(features)
-
-
-
-
-
-        
+      
 
 # %%
 
 vars = ['Fx', 'Fy', 'Fz']
-df_feat = window_features(df_raw_ic, vars, window= 500)
+df_feat = window_features(df_filt_ic, vars, window= 5000)
+df_feat_small = window_features(df_filt_ic, vars, window= 100)
 
 # %%
 
-t_mean = (df_feat['t_start'] + df_feat['t_end']) * 0.5
-
+t_mean = (df_feat_small['t_start'] + df_feat_small['t_end']) * 0.5
 fig, ax = plt.subplots()
-ax.plot(t_mean, df_feat['Fz_mean'])
+ax.plot(t_mean, df_feat_small['Fz_mean'])
 plt.show()
 
+
+#%%
+# Parámetros
+k = 0.02     # drift permitido
+h = 0.10     # threshold alarma
+
+feature = 'Fz_mean'
+df_feat['delta'] = df_feat[feature].diff().fillna(0)
+
+
+pos = [0]
+neg = [0]
+
+alarm_pos = []
+alarm_neg = []
+
+
+for d in df_feat['delta']:
+
+    s_pos = max(0, pos[-1] + d - k)
+    s_neg = min(0, neg[-1] + d + k)
+
+    alarm_p = False
+    alarm_n = False
+
+    # Alarms
+    if s_pos > h:
+        alarm_p = True
+        s_pos = 0
+
+    if s_neg < -h:
+        alarm_n = True
+        s_neg = 0
+
+    pos.append(s_pos)
+    neg.append(s_neg)
+
+    alarm_pos.append(alarm_p)
+    alarm_neg.append(alarm_n)
+
+
+df_feat['cusum_pos'] = pos[1:]
+df_feat['cusum_neg'] = neg[1:]
+
+df_feat['alarm_pos'] = alarm_pos
+df_feat['alarm_neg'] = alarm_neg
+
+
+
 # %%
+
+fig, ax = plt.subplots(figsize=(10,4))
+
+
+ax.plot(df_feat['t_start'], df_feat[feature], label='Fz_mean')
+ax.scatter(
+    df_feat[df_feat['alarm_pos']]['t_start'],
+    df_feat[df_feat['alarm_pos']][feature],
+    color='red',
+    s=30,
+    label='alarm +'
+)
+
+ax.scatter(
+    df_feat[df_feat['alarm_neg']]['t_start'],
+    df_feat[df_feat['alarm_neg']][feature],
+    color='blue',
+    s=30,
+    label='alarm -'
+)
+
+ax.legend()
+ax.set_title('CUSUM on Fz_mean')
+plt.show()
+    # %%
