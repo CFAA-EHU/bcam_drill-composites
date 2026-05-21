@@ -1,18 +1,15 @@
 #%%
-
 # Data exploration for a single drilled column
 import os
+import re
 
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 
-
-
 # %%
 # Load Data for cutting forces
-cd = os.getcwd()
-folder = os.path.join(cd, 'data')
+folder = os.path.join('data')
 file = os.listdir(folder)
 
 df_ic = pd.read_csv(os.path.join(folder, file[0]))
