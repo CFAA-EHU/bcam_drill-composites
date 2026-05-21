@@ -4,3 +4,6 @@
 - The response in x and y are not perfectly symmetric, so
   we think this asymmetry comes from the structure:
   the fixture, the toolholder, ...
+
+- Why reaction time to detect the change in the material we expect?
+- We need to understand the problem: Do we want to detect which material is during drilling?

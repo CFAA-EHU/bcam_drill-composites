@@ -139,24 +139,27 @@ def window_features(data, vars, window):
 # %%
 
 vars = ['Fx', 'Fy', 'Fz']
-df_feat = window_features(df_filt_ic, vars, window= 5000)
-df_feat_small = window_features(df_filt_ic, vars, window= 100)
+df_feat = window_features(df_filt_lc, vars, window= 500)
+df_feat_small = window_features(df_filt_lc, vars, window= 100)
+
 
 # %%
 
-t_mean = (df_feat_small['t_start'] + df_feat_small['t_end']) * 0.5
+t_mean = (df_feat['t_start'] + df_feat['t_end']) * 0.5
 fig, ax = plt.subplots()
-ax.plot(t_mean, df_feat_small['Fz_mean'])
+ax.plot(t_mean, df_feat['Fz_mean'])
 plt.show()
 
 
 #%%
 # Parámetros
-k = 0.02     # drift permitido
-h = 0.10     # threshold alarma
+k = 0.05     # drift permitido
+h = 0.3     # threshold alarma
+
 
 feature = 'Fz_mean'
-df_feat['delta'] = df_feat[feature].diff().fillna(0)
+df_feat['delta'] = df_feat[feature].diff(periods= 1).fillna(0)
+
 
 
 pos = [0]
@@ -223,4 +226,7 @@ ax.scatter(
 ax.legend()
 ax.set_title('CUSUM on Fz_mean')
 plt.show()
-    # %%
+
+
+# %%
+
