@@ -1,12 +1,34 @@
-#%%
 # Data exploration for a single drilled column
+
+# %%
+# ==== Import packages ====
 import os
 import re
 
 import pandas as pd
 import numpy as np
 import scipy
+import pywt
 import matplotlib.pyplot as plt
+
+# %%
+
+# 1. Choose a built-in discrete wavelet
+wavelet = pywt.Wavelet('db2')
+
+# 2. Compute the scaling function (phi) and mother wavelet (psi) at refinement level 5
+phi, psi, x = wavelet.wavefun(level=5)
+
+# 3. Plotting
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
+
+ax1.plot(x, phi, 'b')
+ax1.set_title('Scaling Function (phi)')
+
+ax2.plot(x, psi, 'r')
+ax2.set_title('Wavelet Function (psi)')
+
+plt.show()
 
 # %%
 # ==== Load data ====
@@ -26,9 +48,9 @@ def get_files(sensor:str, tool:int, col:int = None):
     return file
 
 df_k = pd.read_csv(
-    os.path.join(folder, get_files('Kistler', 2)[0]))
+    os.path.join(folder, get_files('Kistler', 3)[0]))
 df_a = pd.read_csv(
-    os.path.join(folder, get_files('Acc', 2)[0]))
+    os.path.join(folder, get_files('Acc', 3)[0]))
 
 col_ptrn = r'[A|a]rchivo'
 # Remove columns with col_ptrn and 'Clasificacion'
@@ -47,9 +69,28 @@ plt.plot(df_k['t'], df_k['Fz'])
 plt.show()
 
 # %%
+data = df_k[['Fx', 'Fy', 'Fz']].values
+# data = df_a[['Aceleracion_x', 'Aceleracion_y', 'Aceleracion_z']].values
+
+w = pywt.Wavelet('db2')
+level = 10
+coeffs = pywt.wavedec(data, w, level=level, axis=0)
+
+# %%
+fig, axs = plt.subplots()
+k = 1
+axs.set_title(f'Level {k}/{level}')
+axs.plot(
+    coeffs[k][:, 2:],
+    # label=['x', 'y'],
+)
+axs.legend()
+plt.show()
+
+# %%
 # ==== Analysis of Force ====
 dt = df_k.loc[1, 't'] - df_k.loc[0, 't']
-data = df_k.loc[(df_k['t']>42) & (df_k['t']<48)]
+data = df_k.loc[(df_k['t']>23) & (df_k['t']<28)]
 data = data[['Fx', 'Fy', 'Fz']].values
 
 # %%
@@ -76,11 +117,13 @@ plt.plot(
     label=['x', 'y', 'z']
 )
 plt.xlabel('Frequency (kHz)')
+# Log scale in y
+# plt.yscale('log')
 plt.legend()
 plt.show()
 
 # Spectrogram
-nperseg = 256
+nperseg = 512
 noverlap = nperseg//2 + nperseg//4 + nperseg//8
 f, t, Sxx = scipy.signal.spectrogram(
     data,
@@ -111,7 +154,7 @@ cutoff = 20
 numtaps = 2**9
 b = scipy.signal.firwin(
     numtaps=numtaps,
-    # width=0.2*cutoff,
+    # width=0.5*cutoff,
     cutoff=cutoff,
     window=('kaiser', 1.),
     fs=1/dt,
@@ -125,10 +168,10 @@ plt.show()
 k = 2
 data_filt = scipy.signal.lfilter(
     b, [1], data, axis=0)
-plt.plot(
-    np.diff(data_filt[numtaps//2:, k], n=1)/(dt),
-    label='Filtered')
 plt.plot(data[:, k], label='Original')
+plt.plot(
+    np.diff(data_filt[numtaps//2:, k], n=1)/dt,
+    label='Filtered')
 plt.legend()
 plt.show()
 
