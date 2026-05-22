@@ -4,12 +4,71 @@
 # ==== Import packages ====
 import os
 import re
+import json
 
 import pandas as pd
 import numpy as np
 import scipy
 import pywt
 import matplotlib.pyplot as plt
+
+
+# %%
+ptrn = re.compile(
+    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P\d+_C(?P<col>\d+)')
+
+folder = os.path.join('data', 'raw')
+def get_files(sensor:str, tool:int, col:int = None):
+    file = os.listdir(folder)
+    file = [f for f in file if ptrn.match(f)]
+    file = [f for f in file if ptrn.match(f).group('sensor') == sensor]
+    file = [f for f in file if ptrn.match(f).group('tool') == str(tool)]
+    if col is not None:
+        file = [f for f in file if ptrn.match(f).group('col') == str(col)]
+    else:
+        file = sorted(file, key = lambda f: int(ptrn.match(f).group('col')))
+    return file
+
+def clean_data(files : str|list[str]):
+    if isinstance(files, str):
+        files = [files]
+
+    # Get metadata in data/preprocessed/segmentation.json
+    segs_dir = os.path.join('data', 'preprocessed')
+    with open(os.path.join(segs_dir, 'segmentation.json'), 'r') as sf:
+        segs = json.load(sf)
+
+    f = files[0]
+    df = pd.read_csv(os.path.join(folder, f))
+    df = df[['t', 'Fz']]
+    dt = df.loc[1, 't'] - df.loc[0, 't']
+    segs_f = segs[f]
+    Ii = segs_f['init_times'][0], segs_f['end_times'][0]
+    ns = df.loc[(df['t']>Ii[0]) & (df['t']<Ii[1])].shape[0]
+
+    data = []
+    for f in files:
+        df = pd.read_csv(
+            os.path.join(folder, f))
+        df = df[['t', 'Fz']]
+        segs_f = segs[f]
+
+        holes = []
+        for ti in segs_f['init_times']:
+            seg = df.loc[df['t']>ti, 'Fz'].values[:ns]
+            holes.append(seg)
+        holes = np.array(holes)
+        data.append(holes)
+    data = np.concatenate(data, axis=0)
+    return data, dt
+
+# %%
+# ==== Test segmentation ====
+data_file = get_files('Kistler', 2)[0]
+data, dt = clean_data(data_file)
+
+plt.plot(np.arange(data.shape[1])*dt, data.T)
+plt.show()
 
 # %%
 
@@ -33,14 +92,14 @@ plt.show()
 # %%
 # ==== Load data ====
 ptrn = re.compile(
-    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<test>\d+)_P\d+_C(?P<col>\d+)')
+    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P\d+_C(?P<col>\d+)')
 
 folder = os.path.join('data')
 def get_files(sensor:str, tool:int, col:int = None):
     file = os.listdir(folder)
     file = [f for f in file if ptrn.match(f)]
     file = [f for f in file if ptrn.match(f).group('sensor') == sensor]
-    file = [f for f in file if ptrn.match(f).group('test') == str(tool)]
+    file = [f for f in file if ptrn.match(f).group('tool') == str(tool)]
     if col is not None:
         file = [f for f in file if ptrn.match(f).group('col') == str(col)]
     else:

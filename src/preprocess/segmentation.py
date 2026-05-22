@@ -1,4 +1,5 @@
-# %%
+#!/usr/bin/env python3
+
 # ==== Import packages ====
 import os
 import re
@@ -10,8 +11,7 @@ import numpy as np
 import scipy
 import pywt
 
-# %%
-# ==== Load data ====
+
 # -1 finds last point.
 # 1 finds first point.
 order_mat = {2: -1, 3: 1, 4: 1, 5:-1} # Order of materials.
@@ -57,6 +57,9 @@ def output(folder : str):
     file = os.listdir(folder)
     file = [f for f in file if ptrn.match(f)]
     file = [f for f in file if ptrn.match(f).group('sensor') == 'Kistler']
+    if len(file) == 0:
+        raise ValueError(f'No files found in folder {folder}.')
+
     # Sort files first by tool, then by column.
     def sort_key(f):
         match = ptrn.match(f)
@@ -68,23 +71,29 @@ def output(folder : str):
         key = sort_key
     )
 
-    out_file = os.path.join('data', 'preprocessed', 'segmentation.json')
-    for f in file:
+    out_dir = os.path.join('data', 'preprocessed')
+    if not os.path.exists(out_dir):
+        os.makedirs(out_dir)
+    out_file = os.path.join(out_dir, 'segmentation.json')
+    results = {}
+    for i, f in enumerate(file):
+        if i > 5:
+            break
+        n_files = len(file)
+        print(f'({i+1}/{n_files}): Processing file {f}...')
         init_times, end_times = find_end_times(f)
-        # Save results as different groups in a json file.
-        with open(out_file, 'a') as f_out:
-            json.dump({
-                f: {
-                    'init_times': init_times.tolist(),
-                    'end_times': end_times.tolist(),
-                }
-            }, f_out)
-            f_out.write('\n')
+        results[f] = {
+            'init_times': [round(t, 5) for t in init_times.tolist()],
+            'end_times': [round(t, 5) for t in end_times.tolist()],
+        }
 
-# %%
+    with open(out_file, 'w') as f_out:
+        json.dump(results, f_out)
+
+
 if __name__ == '__main__':
     folder = sys.argv[1]
     # Check folder exists.
     if not os.path.exists(folder):
         raise ValueError(f'Folder {folder} does not exist.')
-    # output(folder)
+    output(folder)
