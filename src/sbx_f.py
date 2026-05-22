@@ -14,7 +14,7 @@ import matplotlib.pyplot as plt
 # %%
 
 # 1. Choose a built-in discrete wavelet
-wavelet = pywt.Wavelet('db2')
+wavelet = pywt.Wavelet('db3')
 
 # 2. Compute the scaling function (phi) and mother wavelet (psi) at refinement level 5
 phi, psi, x = wavelet.wavefun(level=5)
@@ -48,9 +48,9 @@ def get_files(sensor:str, tool:int, col:int = None):
     return file
 
 df_k = pd.read_csv(
-    os.path.join(folder, get_files('Kistler', 3)[0]))
+    os.path.join(folder, get_files('Kistler', 2)[0]))
 df_a = pd.read_csv(
-    os.path.join(folder, get_files('Acc', 3)[0]))
+    os.path.join(folder, get_files('Acc', 2)[0]))
 
 col_ptrn = r'[A|a]rchivo'
 # Remove columns with col_ptrn and 'Clasificacion'
@@ -73,12 +73,12 @@ data = df_k[['Fx', 'Fy', 'Fz']].values
 # data = df_a[['Aceleracion_x', 'Aceleracion_y', 'Aceleracion_z']].values
 
 w = pywt.Wavelet('db2')
-level = 10
+level = 9
 coeffs = pywt.wavedec(data, w, level=level, axis=0)
 
 # %%
 fig, axs = plt.subplots()
-k = 1
+k = 0
 axs.set_title(f'Level {k}/{level}')
 axs.plot(
     coeffs[k][:, 2:],
@@ -90,7 +90,7 @@ plt.show()
 # %%
 # ==== Analysis of Force ====
 dt = df_k.loc[1, 't'] - df_k.loc[0, 't']
-data = df_k.loc[(df_k['t']>23) & (df_k['t']<28)]
+data = df_k.loc[(df_k['t']>42) & (df_k['t']<48)]
 data = data[['Fx', 'Fy', 'Fz']].values
 
 # %%
@@ -176,3 +176,42 @@ plt.legend()
 plt.show()
 
 # %%
+
+
+
+# %%
+# === Old stuff ====
+# # %%
+# fig, axs = plt.subplots()
+
+# nrm = np.linalg.norm(np.diff(coeffs, n=1), ord=3)
+# axs.plot(
+#     (np.diff(coeffs, n=1)/nrm)**3,
+# )
+# axs.scatter(peaks, x[peaks], color='red')
+# # axs.legend()
+# plt.show()
+
+# # %%
+# fig, axs = plt.subplots()
+
+# axs.plot(
+#     np.arange(df['Fz'].shape[0])*dt,
+#     df['Fz'],
+# )
+# axs.scatter(peaks*rat_dt*dt, np.zeros_like(peaks), color='red')
+# # axs.legend()
+# plt.show()
+
+# # %%
+# fig, axs = plt.subplots()
+
+# axs.plot(
+#     np.arange(df['Fz'].shape[0])*dt,
+#     df['Fz'],
+#     alpha=0.5,
+# )
+# axs.scatter(init_times, np.zeros_like(init_times), color='red')
+# axs.scatter(last_times, np.zeros_like(last_times), color='green')
+# # axs.legend()
+# plt.show()
