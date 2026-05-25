@@ -118,19 +118,30 @@ plt.legend()
 plt.show()
 
 # Frequency spectrum
-fig, axs = plt.subplots()
+fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True)
 ni, nf = int(24e3), int(30e3)
 freqs = np.fft.rfftfreq(nf-ni, dt)
-axs.plot(
+axs[0].plot(
     freqs/1000,
     np.abs(np.fft.rfft(data[:8, ni:nf], axis=1)).T,
     label=np.arange(8),
     # label=['x', 'y', 'z']
 )
-axs.set_xlabel('Frequency (kHz)')
+ni, nf = int(34e3), int(42e3)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:8, ni:nf], axis=1)).T,
+    label=np.arange(8),
+    # label=['x', 'y', 'z']
+)
+axs[1].set_xlabel('Frequency (kHz)')
 # Log scale in y
-axs.set_yscale('log')
-axs.legend()
+# axs.set_yscale('log')
+axs[0].legend()
+axs[1].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 6e4)
 plt.show()
 
 # Spectrogram
@@ -176,12 +187,12 @@ plt.show()
 # %%
 # ==== Frequency filter (design) ====
 cutoff = 20
-numtaps = 2**9
+numtaps = 2**11
 b = scipy.signal.firwin(
     numtaps=numtaps,
     # width=0.1*cutoff,
     cutoff=cutoff,
-    window=('kaiser', .1),
+    window=('kaiser', 5.),
     fs=1/dt,
 )
 w, h = scipy.signal.freqz(
