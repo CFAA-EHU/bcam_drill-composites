@@ -77,8 +77,6 @@ def output(folder : str):
     out_file = os.path.join(out_dir, 'segmentation.json')
     results = {}
     for i, f in enumerate(file):
-        if i > 5:
-            break
         n_files = len(file)
         print(f'({i+1}/{n_files}): Processing file {f}...')
         init_times, end_times = find_end_times(f)

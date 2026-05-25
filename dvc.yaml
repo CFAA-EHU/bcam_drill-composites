@@ -1,0 +1,8 @@
+stages:
+  segment:
+    cmd: python3 src/preprocess/segmentation.py data/raw
+    deps:
+    - data/raw
+    - src/preprocess/segmentation.py
+    outs:
+    - data/preprocessed/segmentation.json

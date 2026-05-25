@@ -29,6 +29,8 @@ def get_files(sensor:str, tool:int, col:int = None):
         file = sorted(file, key = lambda f: int(ptrn.match(f).group('col')))
     return file
 
+
+# This function assumes that the files come sorted.
 def clean_data(files : str|list[str]):
     if isinstance(files, str):
         files = [files]
