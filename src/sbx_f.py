@@ -30,11 +30,12 @@ def get_files(sensor:str, tool:int, col:int = None):
     return file
 
 
-# This function assumes that the files come sorted.
+# This function assumes that the files come sorted. <- solved
 # TODO: make this function more robust.
-def clean_data(files : str|list[str]):
+def clean_data(files : str|list[str], features: list[str]):
     if isinstance(files, str):
         files = [files]
+        files = sorted(files, key = lambda f: int(ptrn.match(f).group('col')))
 
     # Get metadata in data/preprocessed/segmentation.json
     segs_dir = os.path.join('data', 'preprocessed')
@@ -43,7 +44,7 @@ def clean_data(files : str|list[str]):
 
     f = files[0]
     df = pd.read_csv(os.path.join(folder, f))
-    df = df[['t', 'Fz']]
+    df = df[['t', features[0]]]
     dt = df.loc[1, 't'] - df.loc[0, 't']
     segs_f = segs[f]
     Ii = segs_f['init_times'][0], segs_f['end_times'][0]
@@ -53,24 +54,26 @@ def clean_data(files : str|list[str]):
     for f in files:
         df = pd.read_csv(
             os.path.join(folder, f))
-        df = df[['t', 'Fz']]
+        df = df[['t'] + features]
         segs_f = segs[f]
 
         holes = []
         for ti in segs_f['init_times']:
-            seg = df.loc[df['t']>ti, 'Fz'].values[:ns]
+            seg = df.loc[df['t']>ti, features].values[:ns]
             holes.append(seg)
         holes = np.array(holes)
         data.append(holes)
     data = np.concatenate(data, axis=0)
+
+    data = np.transpose(data, (0, 2, 1))
 
     # TODO: shape of data (n_holes, sensor, n_time_samples)
     return data, dt
 
 # %%
 # ==== Test segmentation ====
-data_file = get_files('Kistler', 4)
-data, dt = clean_data(data_file)
+data_file = get_files('Kistler', 4)[0]
+data, dt = clean_data(data_file, ['Fx', 'Fy', 'Fz'])
 
 plt.plot(np.arange(data.shape[1])*dt, data.T)
 plt.show()

@@ -28,71 +28,31 @@ def get_files(sensor:str, tool:int, col:int = None):
 # ic = columna inicial
 # lc = ultima columna
 
-df_ic = pd.read_csv(
-    os.path.join(folder, get_files('Kistler', 2)[0]))
-df_lc = pd.read_csv(
-    os.path.join(folder, get_files('Kistler', 2)[0]))
-
-# Remove columns 'Archivo' and 'Clasificacion'
-df_ic = df_ic.drop(columns=['Archivo', 'Clasificacion'])
-df_lc = df_lc.drop(columns=['Archivo', 'Clasificacion'])
-
-# %%
-# Median scaling to data visualization
-
-from sklearn.preprocessing import StandardScaler, RobustScaler
-scaler = RobustScaler()
-
-cols = ['Fx', 'Fy', 'Fz', 'Potencia blanco']
-
-X_ic = df_ic[cols]
-X_lc = df_lc[cols]
-
-X_scaled_ic = scaler.fit_transform(X_ic)
-X_scaled_lc = scaler.fit_transform(X_lc)
-
-scaled_df_ic = pd.DataFrame(X_scaled_ic, columns = cols)
-scaled_df_lc = pd.DataFrame(X_scaled_ic, columns = cols)
-scaled_df_ic['t'] = df_ic['t']
-scaled_df_lc['t'] = df_lc['t']
-
-# Get aprox one hole
-
-# Inicial col
-df_filt_ic = scaled_df_ic[(scaled_df_ic['t'] > 20) & (scaled_df_ic['t'] < 25)]
-df_raw_ic = df_ic[(df_ic['t'] >20) & (df_ic['t'] < 25)]
-
-
-# Final col
-df_filt_lc = scaled_df_lc[(scaled_df_lc['t'] > 20) & (scaled_df_lc['t'] < 25)].copy()
-df_raw_lc = df_lc[(df_lc['t'] > 20) & (df_lc['t'] < 25)].copy()
-
-
-#%% 
-# First hole column
-
-alpha = 0.05
-df_raw_ic['Fz_ewma'] = df_raw_ic['Fz'].ewm(alpha=alpha).mean()
-
-fig, ax = plt.subplots()
-ax.plot(df_raw_ic['t'], df_raw_ic['Fz'], color = 'b', alpha = 0.25)
-ax.plot(df_raw_ic['t'], df_raw_ic['Fz_ewma'], color = 'r', linewidth = 0.5)
-plt.show()
-
 
 
 
 #%%
-# Last hole column
 
-alpha = 0.02
-df_filt_lc['Fz_ewma'] = df_filt_lc['Fz'].ewm(alpha=alpha).mean()
+df_k = pd.read_csv(
+    os.path.join(folder, get_files('Kistler', 2)[0]))
+df_k = df_k.drop(columns=['Archivo', 'Clasificacion'])
 
+
+dt = df_k.loc[1, 't'] - df_k.loc[0, 't']
+data = df_k.loc[(df_k['t'] > 42) & (df_k['t'] < 48), ['t', 'Fx', 'Fy', 'Fz']].copy()
+
+
+
+#%% 
+# Plot smooth EWA Fz
+
+alpha = 0.2
+data['Fz_ewma'] = data['Fz'].ewm(alpha=alpha).mean()
 
 fig, ax = plt.subplots()
-ax.plot(df_filt_lc['t'], df_filt_lc['Fz'], color = 'b', alpha = 0.25)
-ax.plot(df_filt_lc['t'], df_filt_lc['Fz_ewma'], color = 'r', linewidth = 0.5)
-plt.show()  
+ax.plot(data['t'], data['Fz'], color = 'b', alpha = 0.25)
+ax.plot(data['t'], data['Fz_ewma'], color = 'r', linewidth = 0.5)
+plt.show()
 
 
 # %%
@@ -139,85 +99,143 @@ def window_features(data, vars, window):
 # %%
 
 vars = ['Fx', 'Fy', 'Fz']
-df_feat = window_features(df_filt_lc, vars, window= 500)
-df_feat_small = window_features(df_filt_lc, vars, window= 100)
+df_feat = window_features(data, vars, window= 500)
+df_feat_small = window_features(data, vars, window= 100)
 
 
 # %%
-
+## Using mean filter
 t_mean = (df_feat['t_start'] + df_feat['t_end']) * 0.5
 fig, ax = plt.subplots()
 ax.plot(t_mean, df_feat['Fz_mean'])
 plt.show()
 
+#%%
+# Using an ad-hoc filter
+import scipy.signal
+
+# ==== Plot windows ====
+win = scipy.signal.get_window(('tukey', 0.25), Nx=1024)
+plt.plot(win)
+plt.show()
+
+
+# %%
+# ==== Frequency filter (design) ====
+cutoff = 20
+numtaps = 2**9
+b = scipy.signal.firwin(
+    numtaps=numtaps,
+    # width=0.2*cutoff,
+    cutoff=cutoff,
+    window=('kaiser', 1.),
+    fs=1/dt,
+)
+
 
 #%%
+k = 2
+data_filt = scipy.signal.lfilter(
+    b, [1], data, axis=0)
+
+#%%
+plt.plot(
+    data_filt[numtaps//2:, k],
+    label='Filtered')
+plt.plot(data[:, k], label='Original')
+plt.legend()
+plt.show()
+
+#%%
+
+def cusum_detect(data, h, k, feature):
+    
+    data = data.copy()  
+    
+    data['delta'] = data[feature].diff(periods=1).fillna(0)
+
+    pos = [0]
+    neg = [0]
+
+    alarm_pos = []
+    alarm_neg = []
+
+    for d in data['delta']:
+
+        s_pos = max(0, pos[-1] + d - k)
+        s_neg = min(0, neg[-1] + d + k)
+
+        alarm_p = False
+        alarm_n = False
+
+        # Alarms
+        if s_pos > h:
+            alarm_p = True
+            s_pos = 0
+
+        if s_neg < -h:
+            alarm_n = True
+            s_neg = 0
+
+        pos.append(s_pos)
+        neg.append(s_neg)
+
+        alarm_pos.append(alarm_p)
+        alarm_neg.append(alarm_n)
+
+   
+    data['cusum_pos'] = pos[1:]
+    data['cusum_neg'] = neg[1:]
+
+    data['alarm_pos'] = alarm_pos
+    data['alarm_neg'] = alarm_neg
+
+    return data
+
+
+
+#%%
+from sklearn.preprocessing import StandardScaler, RobustScaler
+scaler = RobustScaler()
+vars = ['Fx', 'Fy', 'Fz']
+
+df_full = scaler.fit_transform(df_lc[vars])
+
+df_feat = pd.DataFrame(df_full, columns= vars)
+df_feat['t'] = df_lc['t']
+
 # Parámetros
-k = 0.05     # drift permitido
-h = 0.3     # threshold alarma
+
+k = 0.02     # drift permitido
+h = 0.10     # threshold alarma
+alpha = 0.8
+
+features  = window_features(df_feat, vars, window= 500)
+feature = 'Fz_mean' # interest feature
+
+#Smoothing
+features[f'EWA_Smooth_{feature}'] = features[feature].ewm(alpha = alpha).mean()
 
 
-feature = 'Fz_mean'
-df_feat['delta'] = df_feat[feature].diff(periods= 1).fillna(0)
-
-
-
-pos = [0]
-neg = [0]
-
-alarm_pos = []
-alarm_neg = []
-
-
-for d in df_feat['delta']:
-
-    s_pos = max(0, pos[-1] + d - k)
-    s_neg = min(0, neg[-1] + d + k)
-
-    alarm_p = False
-    alarm_n = False
-
-    # Alarms
-    if s_pos > h:
-        alarm_p = True
-        s_pos = 0
-
-    if s_neg < -h:
-        alarm_n = True
-        s_neg = 0
-
-    pos.append(s_pos)
-    neg.append(s_neg)
-
-    alarm_pos.append(alarm_p)
-    alarm_neg.append(alarm_n)
-
-
-df_feat['cusum_pos'] = pos[1:]
-df_feat['cusum_neg'] = neg[1:]
-
-df_feat['alarm_pos'] = alarm_pos
-df_feat['alarm_neg'] = alarm_neg
-
+cusum = cusum_detect(data = features, feature= feature, h = h, k = k)
 
 
 # %%
 
 fig, ax = plt.subplots(figsize=(10,4))
 
-
-ax.plot(df_feat['t_start'], df_feat[feature], label='Fz_mean')
+ax.plot(cusum['t_start'], cusum[f'EWA_Smooth_{feature}'], label='Smooth_Fz_mean')
 ax.scatter(
-    df_feat[df_feat['alarm_pos']]['t_start'],
-    df_feat[df_feat['alarm_pos']][feature],
+    cusum[cusum['alarm_pos']]['t_start'],
+    cusum[cusum['alarm_pos']][f'EWA_Smooth_{feature}'],
     color='red',
     s=30,
     label='alarm +'
 )
 
 ax.scatter(
-    df_feat[df_feat['alarm_neg']]['t_start'],
-    df_feat[df_feat['alarm_neg']][feature],
+    cusum[cusum['alarm_neg']]['t_start'],
+    cusum[cusum['alarm_neg']][f'EWA_Smooth_{feature}'],
     color='blue',
     s=30,
     label='alarm -'
@@ -227,6 +245,6 @@ ax.legend()
 ax.set_title('CUSUM on Fz_mean')
 plt.show()
 
-
 # %%
 
+# %%
