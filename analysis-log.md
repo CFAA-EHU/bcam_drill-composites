@@ -7,3 +7,7 @@
 
 - Why reaction time to detect the change in the material we expect?
 - We need to understand the problem: Do we want to detect which material is during drilling?
+
+# 2026-05-26
+
+- Why do you think there FFT of both materials are so different.

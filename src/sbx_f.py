@@ -31,6 +31,7 @@ def get_files(sensor:str, tool:int, col:int = None):
 
 
 # This function assumes that the files come sorted.
+# TODO: make this function more robust.
 def clean_data(files : str|list[str]):
     if isinstance(files, str):
         files = [files]
@@ -62,11 +63,13 @@ def clean_data(files : str|list[str]):
         holes = np.array(holes)
         data.append(holes)
     data = np.concatenate(data, axis=0)
+
+    # TODO: shape of data (n_holes, sensor, n_time_samples)
     return data, dt
 
 # %%
 # ==== Test segmentation ====
-data_file = get_files('Kistler', 2)[0]
+data_file = get_files('Kistler', 4)
 data, dt = clean_data(data_file)
 
 plt.plot(np.arange(data.shape[1])*dt, data.T)
@@ -117,22 +120,27 @@ plt.plot(
 plt.legend()
 plt.show()
 
+# TODO: check FFT of more holes to see if pattern is preserved.
+# TODO: explore FFT of other sensores, Fy, ... , acc.
 # Frequency spectrum
+id_holes = np.arange(0, 150, 15)
 fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True)
-ni, nf = int(24e3), int(30e3)
+# ni, nf = int(24e3), int(30e3)
+ni, nf = int(18e3), int(26e3)
 freqs = np.fft.rfftfreq(nf-ni, dt)
 axs[0].plot(
     freqs/1000,
-    np.abs(np.fft.rfft(data[:8, ni:nf], axis=1)).T,
-    label=np.arange(8),
+    np.abs(np.fft.rfft(data[id_holes, ni:nf], axis=1)).T,
+    label=id_holes,
     # label=['x', 'y', 'z']
 )
-ni, nf = int(34e3), int(42e3)
+# ni, nf = int(34e3), int(42e3)
+ni, nf = int(31e3), int(37e3)
 freqs = np.fft.rfftfreq(nf-ni, dt)
 axs[1].plot(
     freqs/1000,
-    np.abs(np.fft.rfft(data[:8, ni:nf], axis=1)).T,
-    label=np.arange(8),
+    np.abs(np.fft.rfft(data[id_holes, ni:nf], axis=1)).T,
+    label=id_holes,
     # label=['x', 'y', 'z']
 )
 axs[1].set_xlabel('Frequency (kHz)')
@@ -141,7 +149,7 @@ axs[1].set_xlabel('Frequency (kHz)')
 axs[0].legend()
 axs[1].legend()
 axs[1].set_xlim(0, 1)
-axs[1].set_ylim(0, 6e4)
+axs[1].set_ylim(0, None)
 plt.show()
 
 # Spectrogram
@@ -175,7 +183,7 @@ numtaps = 2**10+1
 cutoff = 20
 b = scipy.signal.firls(
     numtaps=numtaps,
-    bands=[0, 0.9*cutoff, 1.1*cutoff, 0.5/dt],
+    bands=[0, 0.6*cutoff, 1.4*cutoff, 0.5/dt],
     desired=[1, 1, 0, 0],
     fs=1/dt,
 )
@@ -186,13 +194,14 @@ plt.show()
 
 # %%
 # ==== Frequency filter (design) ====
-cutoff = 20
-numtaps = 2**11
+cutoff = np.array([590, 610])
+numtaps = 2**9
 b = scipy.signal.firwin(
     numtaps=numtaps,
     # width=0.1*cutoff,
     cutoff=cutoff,
     window=('kaiser', 5.),
+    pass_zero=False,
     fs=1/dt,
 )
 w, h = scipy.signal.freqz(
@@ -200,19 +209,22 @@ w, h = scipy.signal.freqz(
 plt.plot(w, np.abs(h))
 plt.show()
 
+
 # %%
-k = 2
+hole = 2
 data_filt = scipy.signal.lfilter(
     b, [1], data, axis=1)
-plt.plot(data[k], label='Original', alpha=0.5)
+plt.plot(data[hole], label='Original', alpha=0.5)
+# plt.plot(
+#     (np.diff(data_filt[hole, numtaps//2:], n=1))**2/dt,
+#     label='diff. Filtered')
 plt.plot(
-    (np.diff(data_filt[k, numtaps//2:], n=1))**2/dt,
-    label='diff. Filtered')
-plt.plot(
-    data_filt[k, numtaps//2:],
+    (data_filt[hole, numtaps//2:])**2,
     label='Filtered')
 plt.legend()
 plt.show()
+
+# TODO: Add a filter over the filter to remove oscillations.
 
 # %%
 
