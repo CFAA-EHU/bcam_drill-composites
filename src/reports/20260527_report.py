@@ -7,7 +7,6 @@ import json
 import pandas as pd
 import numpy as np
 import scipy
-import pywt
 import matplotlib.pyplot as plt
 
 
@@ -71,6 +70,120 @@ def clean_data(files : str|list[str], features: list[str]):
     data = np.transpose(data, (0, 2, 1))
 
     return data, dt
+
+# %%
+# ==== Load data ====
+tool = 2
+data_file = get_files('Kistler', tool)
+data, dt = clean_data(data_file, ['Fz'])
+id_holes = np.arange(0, 152, 50)
+data = data[id_holes, 0, :]
+
+# %%
+# === Plot in time =====
+fig, axs = plt.subplots()
+fig.suptitle(f'Tool {tool}')
+
+axs.plot(
+    np.arange(data.shape[1])*dt,
+    data.T,
+    label=[f'Hole {h}' for h in id_holes])
+
+axs.legend()
+axs.set_xlabel('Time (s)')
+axs.set_ylabel('Fz')
+
+dir = os.path.join('images', '2026-05-27_Report')
+os.makedirs(dir, exist_ok=True)
+
+plt.savefig(
+    os.path.join(dir, f'Tool_{tool}_Fz_Time.png'), dpi=300)
+plt.show()
+
+# %%
+# Frequency spectrum
+id_holes = np.arange(0, 152, 50)
+fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True)
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = int(25e3), int(29e3)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3), int(40e3)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 8)
+
+plt.savefig(
+    os.path.join(dir, f'Tool_{tool}_Fz_FFT.png'), dpi=300)
+plt.show()
+
+# %%
+# ==== Feature x1 (600 Hz peak) ====
+# Bandpass filter around 600 Hz
+f_peak = 600
+cutoff = f_peak + np.array([-10, 10])
+numtaps_h = 2**10
+b_h = scipy.signal.firwin(
+    numtaps=numtaps_h,
+    cutoff=cutoff,
+    window=('kaiser', 5.),
+    pass_zero=False,
+    fs=1/dt,
+)
+
+# Lowpass filter to smoothen the envelope
+cutoff = 60
+numtaps_l = 2**8
+b_l = scipy.signal.firwin(
+    numtaps=numtaps_l,
+    cutoff=cutoff,
+    window=('kaiser', 4.),
+    pass_zero=True,
+    fs=1/dt,
+)
+
+# Compute feature x1
+data_filt = scipy.signal.lfilter(
+    b_h, [1], data, axis=1)
+delay = int(1/(dt*f_peak*4))
+x1 = data_filt[:, numtaps_h//2:] + data_filt[:, numtaps_h//2-delay:-delay]*1j
+x1 = scipy.signal.lfilter(
+    b_l, [1], np.abs(x1), axis=1)
+x1 = x1[:, numtaps_l//2:]
+
+hole = np.array([0, 3])
+fig, axs = plt.subplots()
+axst = axs.twinx()
+
+axs.plot(
+    np.arange(data.shape[1])*dt,
+    data[hole].T,
+    alpha=0.3)
+axst.plot(
+    np.arange(x1.shape[1])*dt,
+    x1[hole].T,
+    label=[f'Hole {h}' for h in id_holes[hole]],
+)
+
+axst.legend()
+plt.show()
 
 # %%
 # ======================= Import Force data ==========================

@@ -75,44 +75,6 @@ id_holes = np.arange(0, 152, 50)
 data = data[id_holes, 0, :]
 
 # %%
-# === Plot in time =====
-fig, axs = plt.subplots()
-axs.plot(np.arange(data.shape[1])*dt, data.T)
-plt.show()
-
-# %%
-# Frequency spectrum
-id_holes = np.arange(0, 152, 50)
-fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True)
-
-ni, nf = int(25e3), int(29e3)
-freqs = np.fft.rfftfreq(nf-ni, dt)
-
-axs[0].set_title('Aluminum')
-axs[0].plot(
-    freqs/1000,
-    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
-    label=id_holes,
-)
-
-axs[1].set_title('CFRP')
-ni, nf = int(36e3), int(40e3)
-axs[1].plot(
-    freqs/1000,
-    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
-    label=id_holes,
-)
-axs[1].set_xlabel('Frequency (kHz)')
-axs[0].set_ylabel('Magnitude FFT')
-axs[1].set_ylabel('Magnitude FFT')
-
-axs[0].legend()
-axs[1].legend()
-axs[1].set_xlim(0, 1)
-axs[1].set_ylim(0, 8)
-plt.show()
-
-# %%
 # ==== Frequency filter (design) ====
 cutoff = np.array([590, 610])
 numtaps_h = 2**10

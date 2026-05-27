@@ -3,3 +3,4 @@
 *.xlsx
 *.Rproj
 .vscode/
+images/*_Report/
