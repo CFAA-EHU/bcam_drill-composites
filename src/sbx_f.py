@@ -67,15 +67,19 @@ def clean_data(files : str|list[str], features: list[str]):
 
     data = np.transpose(data, (0, 2, 1))
 
-    # TODO: shape of data (n_holes, sensor, n_time_samples)
+  
     return data, dt
 
 # %%
 # ==== Test segmentation ====
-data_file = get_files('Kistler', 4)[0]
-data, dt = clean_data(data_file, ['Fx', 'Fy', 'Fz'])
+data_file = get_files('Kistler', 3)
+features = ['Fx', 'Fy', 'Fz', 'Potencia blanco']
+data, dt = clean_data(data_file, features)
 
-plt.plot(np.arange(data.shape[1])*dt, data.T)
+t = np.arange(data.shape[2]) * dt
+for h in range(data.shape[0]):
+    plt.plot(t, data[h, 3, :], alpha=0.2)
+
 plt.show()
 
 # %%
@@ -125,6 +129,7 @@ plt.show()
 
 # TODO: check FFT of more holes to see if pattern is preserved.
 # TODO: explore FFT of other sensores, Fy, ... , acc.
+
 # Frequency spectrum
 id_holes = np.arange(0, 150, 15)
 fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True)
