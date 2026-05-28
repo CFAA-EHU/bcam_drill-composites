@@ -76,143 +76,19 @@ data = data[id_holes, 0, :]
 
 # %%
 # ==== Frequency filter (design) ====
-cutoff = np.array([590, 610])
-numtaps_h = 2**10
-b_h = scipy.signal.firwin(
-    numtaps=numtaps_h,
-    # width=0.1*cutoff,
+cutoff = 6
+numtaps = 2**11
+b = scipy.signal.firwin(
+    numtaps=numtaps,
     cutoff=cutoff,
-    window=('kaiser', 5.),
-    pass_zero=False,
-    fs=1/dt,
-)
-w, h = scipy.signal.freqz(
-    b_h, 1, worN=np.linspace(550, 650, 500), fs=1/dt)
-plt.plot(w, np.abs(h))
-plt.show()
-
-# %%
-cutoff = 60
-numtaps_l = 2**8
-b_l = scipy.signal.firwin(
-    numtaps=numtaps_l,
-    # width=0.1*cutoff,
-    cutoff=cutoff,
-    window=('kaiser', 4.),
+    window=('kaiser', 3.),
     pass_zero=True,
     fs=1/dt,
 )
 w, h = scipy.signal.freqz(
-    b_l, 1, worN=np.linspace(0, 4*cutoff, 512), fs=1/dt)
+    b, 1, worN=np.linspace(0, 4*cutoff, 200), fs=1/dt)
 plt.plot(w, np.abs(h))
 plt.show()
-
-
-# %%
-hole = np.array([0, 3])
-data_filt = scipy.signal.lfilter(
-    b_h, [1], data, axis=1)
-delay = int(1/(dt*600*4))
-x1 = data_filt[:, numtaps_h//2:] + data_filt[:, numtaps_h//2-delay:-delay]*1j
-x1 = scipy.signal.lfilter(
-    b_l, [1], np.abs(x1), axis=1)
-x1 = x1[:, numtaps_l//2:]
-
-fig, axs = plt.subplots()
-axst = axs.twinx()
-
-axs.plot(
-    data[hole].T,
-    label=id_holes[hole],
-    alpha=0.3)
-axst.plot(
-    x1[hole].T,
-    label=id_holes[hole],
-)
-
-axst.legend()
-plt.show()
-
-
-# %%
-# ==== Frequency filter (design) ====
-cutoff = np.array([290, 310])
-numtaps_h = 2**10
-b_h = scipy.signal.firwin(
-    numtaps=numtaps_h,
-    # width=0.1*cutoff,
-    cutoff=cutoff,
-    window=('kaiser', 5.),
-    pass_zero=False,
-    fs=1/dt,
-)
-w, h = scipy.signal.freqz(
-    b_h, 1, worN=np.linspace(250, 350, 500), fs=1/dt)
-plt.plot(w, np.abs(h))
-plt.show()
-
-# %%
-cutoff = 60
-numtaps_l = 2**8
-b_l = scipy.signal.firwin(
-    numtaps=numtaps_l,
-    # width=0.1*cutoff,
-    cutoff=cutoff,
-    window=('kaiser', 4.),
-    pass_zero=True,
-    fs=1/dt,
-)
-w, h = scipy.signal.freqz(
-    b_l, 1, worN=np.linspace(0, 4*cutoff, 512), fs=1/dt)
-plt.plot(w, np.abs(h))
-plt.show()
-
-
-# %%
-hole = np.array([0, 3])
-data_filt = scipy.signal.lfilter(
-    b_h, [1], data, axis=1)
-delay = int(1/(dt*300*4))
-x2 = data_filt[:, numtaps_h//2:] + data_filt[:, numtaps_h//2-delay:-delay]*1j
-x2 = scipy.signal.lfilter(
-    b_l, [1], np.abs(x2), axis=1)
-x2 = x2[:, numtaps_l//2:]
-
-fig, axs = plt.subplots()
-axst = axs.twinx()
-
-axs.plot(
-    data[hole].T,
-    label=id_holes[hole],
-    alpha=0.3)
-axst.plot(
-    x2[hole].T,
-    label=id_holes[hole],
-)
-
-axst.legend()
-plt.show()
-
-
-
-# %%
-hole = 0
-ns = data.shape[1]
-ints = [1.8e4, 2e4, 3e4, 3.4e4, 4.4e4, 5e4]
-ints = np.array(ints, dtype=int)
-slices = [slice(ints[i], ints[i+1]) for i in range(len(ints)-1)]
-colors = ['blue', 'orange', 'green', 'red', 'purple']
-for sl, color in zip(slices, colors):
-    plt.plot(
-        x1[hole, sl], x2[hole, sl],
-        color=color
-    )
-
-plt.show()
-
-
-
-
 
 
 # %%
