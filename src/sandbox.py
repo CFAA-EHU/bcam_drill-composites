@@ -1,23 +1,25 @@
-#%%
-# Data exploration for a single drilled column
+# %%
+# ==== Import packages ====
 import os
 import re
+import json
 
 import pandas as pd
 import numpy as np
+import scipy
 import matplotlib.pyplot as plt
 
 # %%
-# ==== Load data ====
+# ==== Helper functions ====
 ptrn = re.compile(
-    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<test>\d+)_P\d+_C(?P<col>\d+)')
+    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P\d+_C(?P<col>\d+)')
 
-folder = os.path.join('data')
+folder = os.path.join('data', 'raw')
 def get_files(sensor:str, tool:int, col:int = None):
     file = os.listdir(folder)
     file = [f for f in file if ptrn.match(f)]
     file = [f for f in file if ptrn.match(f).group('sensor') == sensor]
-    file = [f for f in file if ptrn.match(f).group('test') == str(tool)]
+    file = [f for f in file if ptrn.match(f).group('tool') == str(tool)]
     if col is not None:
         file = [f for f in file if ptrn.match(f).group('col') == str(col)]
     else:
@@ -25,11 +27,49 @@ def get_files(sensor:str, tool:int, col:int = None):
     return file
 
 
-# ic = columna inicial
-# lc = ultima columna
+
+def clean_data(files : str|list[str], features: list[str]):
+    if isinstance(files, str):
+        files = [files]
+        files = sorted(files, key = lambda f: int(ptrn.match(f).group('col')))
+
+    # Get metadata in data/preprocessed/segmentation.json
+    segs_dir = os.path.join('data', 'preprocessed')
+    with open(os.path.join(segs_dir, 'segmentation.json'), 'r') as sf:
+        segs = json.load(sf)
+
+    f = files[0]
+    df = pd.read_csv(os.path.join(folder, f))
+    df = df[['t', features[0]]]
+    dt = df.loc[1, 't'] - df.loc[0, 't']
+    
+    key_ = f.replace('Acc', 'Kistler')
+
+    segs_f = segs[key_]
 
 
+    Ii = segs_f['init_times'][0], segs_f['end_times'][0]
+    ns = df.loc[(df['t']>Ii[0]) & (df['t']<Ii[1])].shape[0]
 
+    data = []
+    for f in files:
+        df = pd.read_csv(
+            os.path.join(folder, f))
+        df = df[['t'] + features]
+        key_ = f.replace('Acc', 'Kistler')
+        segs_f = segs[key_]
+
+        holes = []
+        for ti in segs_f['init_times']:
+            seg = df.loc[df['t']>ti, features].values[:ns]
+            holes.append(seg)
+        holes = np.array(holes)
+        data.append(holes)
+    data = np.concatenate(data, axis=0)
+
+    data = np.transpose(data, (0, 2, 1))
+
+    return data, dt
 
 #%%
 
@@ -246,5 +286,123 @@ ax.set_title('CUSUM on Fz_mean')
 plt.show()
 
 # %%
+tool = 2
+features = ['Fx', 'Fy', 'Fz', 'Potencia blanco']
+data_file = get_files('Kistler', tool)
+data, dt = clean_data(data_file, features)
+id_holes = np.arange(0, 152, 50)
+dt_f = dt
 
+data_ = data[id_holes, 3, :]
+
+# %%
+# === Plot in time =====
+fig, axs = plt.subplots()
+fig.suptitle(f'Tool {tool}')
+
+axs.plot(
+    np.arange(data_.shape[1])*dt,
+    data_.T,
+    label=[f'Hole {h}' for h in id_holes])
+
+axs.legend()
+axs.set_xlabel('Time (s)')
+axs.set_ylabel('Fz')
+axs.set_xlim(1.5, 6.)
+
+plt.show()
+# %%
+# Frequency spectrum for force data 
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(8, 8))
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = int(25e3), int(29e3)
+id_holes = np.arange(0, 152, 50)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data_[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3), int(40e3)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data_[:, ni:nf], axis=1)).T*dt,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 8)
+
+plt.show()
+# %%
+# ==== Load acceleration data ====
+tool = 2
+features = ['Aceleracion_x', 'Aceleracion_y', 'Aceleracion_z']
+data_file = get_files('Acc', tool)
+data, dt = clean_data(data_file, features)
+id_holes = np.arange(0, 152, 50)
+dt_a = dt
+feat_idx = 2
+data_ = data[id_holes, feat_idx , :]
+
+# %%
+# === Plot in time =====
+fig, axs = plt.subplots()
+fig.suptitle(f'Tool {tool}')
+
+axs.plot(
+    np.arange(data_.shape[1])*dt,
+    data_.T,
+    label=[f'Hole {h}' for h in id_holes])
+
+axs.legend()
+axs.set_xlabel('Time (s)')
+axs.set_ylabel('Acc_g')
+axs.set_xlim(1.5, 6.)
+plt.show()
+
+# %%
+# Frequency spectrum for force data 
+factor = dt_f/dt_a
+
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(8, 8))
+fig.suptitle(f'Tool {tool} - {features[feat_idx]}')
+
+ni, nf = int(25e3 * factor), int(29e3 * factor)
+id_holes = np.arange(0, 152, 50)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data_[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3 * factor), int(40e3 * factor)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data_[:, ni:nf], axis=1)).T*dt,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 0.1)
+
+
+plt.show()
 # %%
