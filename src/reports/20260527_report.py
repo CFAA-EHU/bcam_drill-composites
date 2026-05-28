@@ -75,10 +75,10 @@ def clean_data(files : str|list[str], features: list[str]):
 # ==== Load data ====
 tool = 2
 data_file = get_files('Kistler', tool)
-data, dt = clean_data(data_file, ['Fz'])
+data_, dt = clean_data(data_file, ['Fx', 'Fy', 'Fz', 'Potencia blanco'])
 id_holes = np.arange(0, 152, 50)
-data = data[id_holes, 0, :]
-
+data = data_[id_holes, 3, :] # Change the index for feature to analyze
+dt_f = dt
 # %%
 # === Plot in time =====
 fig, axs = plt.subplots()
@@ -101,8 +101,154 @@ fig.savefig(
     os.path.join(dir, f'Tool_{tool}_Fz_Time.png'), dpi=300)
 plt.show()
 
+#%%
+# Frequency spectrum - Fx
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(8, 8))
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = int(25e3), int(29e3)
+id_holes = np.arange(0, 152, 50)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3), int(40e3)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 8)
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Fx_FFT.png'), dpi=300)
+plt.show()
+
+
+# Plot Aluminum peak at 750 Hz
+fig, axs = plt.subplots(figsize=(5, 8))
+ni, nf = int(25e3), int(29e3)
+axs.plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+axs.set_xlim(0.74, 0.76)
+axs.set_ylim(0, 3)
+# Put only 4 ticks in x axis
+axs.set_xticks(np.linspace(0.74, 0.76, 5))
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Fx_FFT_750Hz.png'), dpi=300)
+plt.show()
+
+
+# Plot Aluminum peak at 600 Hz
+fig, axs = plt.subplots(figsize=(5, 8))
+ni, nf = int(25e3), int(29e3)
+axs.plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+axs.set_xlim(0.59, 0.61)
+axs.set_ylim(0, 1.5)
+# Put only 4 ticks in x axis
+axs.set_xticks(np.linspace(0.59, 0.61, 5))
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Fx_FFT_600Hz.png'), dpi=300)
+plt.show()
+
+
+#%%
+
+# Frequency spectrum - Fy
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(8, 8))
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = int(25e3), int(29e3)
+id_holes = np.arange(0, 152, 50)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3), int(40e3)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 8)
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Fy_FFT.png'), dpi=300)
+plt.show()
+
+
+# Plot Aluminum peak at 450 Hz
+fig, axs = plt.subplots(figsize=(5, 8))
+ni, nf = int(25e3), int(29e3)
+axs.plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+axs.set_xlim(0.44, 0.46)
+axs.set_ylim(0, 2.5)
+# Put only 4 ticks in x axis
+axs.set_xticks(np.linspace(0.44, 0.46, 5))
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Fy_FFT_450Hz.png'), dpi=300)
+plt.show()
+
+
+# Plot Aluminum peak at 600 Hz
+fig, axs = plt.subplots(figsize=(5, 8))
+ni, nf = int(25e3), int(29e3)
+axs.plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+axs.set_xlim(0.59, 0.61)
+axs.set_ylim(0, 3.2)
+# Put only 4 ticks in x axis
+axs.set_xticks(np.linspace(0.59, 0.61, 5))
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Fy_FFT_600Hz.png'), dpi=300)
+plt.show()
+
+
+
 # %%
-# Frequency spectrum
+# Frequency spectrum - Fz
 fig, axs = plt.subplots(
     nrows=2, sharex=True, sharey=True, figsize=(8, 8))
 fig.suptitle(f'Tool {tool}')
@@ -171,6 +317,44 @@ axs.set_xticks(np.linspace(0.29, 0.31, 5))
 fig.savefig(
     os.path.join(dir, f'Tool_{tool}_Fz_FFT_300Hz.png'), dpi=300)
 plt.show()
+
+
+#%%
+# Frequency spectrum - Potencia
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(8, 8))
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = int(25e3), int(29e3)
+id_holes = np.arange(0, 152, 50)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3), int(40e3)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 0.01)
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Potencia_FFT.png'), dpi=300)
+plt.show()
+
+
 
 
 # %%
@@ -446,6 +630,150 @@ fig.savefig(
 plt.show()
 
 
+#%%
+# === Import Acc data ====
+tool = 2
+data_file = get_files('Acc', tool)
+data_, dt = clean_data(data_file, ['Aceleracion_x', 'Aceleracion_y', 'Aceleracion_z'])
+id_holes = np.arange(0, 152, 50)
+data = data_[id_holes, 1, :] # Change the index for feature to analyze
+dt_a = dt
+
+# %%
+factor = dt_f/dt_a
+
+# Frequency spectrum - Acc X
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(8, 8))
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = int(25e3 * factor), int(29e3 * factor)
+id_holes = np.arange(0, 152, 50)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt_a,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3 * factor), int(40e3 * factor)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt_a,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 0.03)
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Acc_x_FFT.png'), dpi=300)
+plt.show()
+
+
+
+#%%
+factor = dt_f/dt_a
+
+# Frequency spectrum - Acc Y
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(8, 8))
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = int(25e3 * factor), int(29e3 * factor)
+id_holes = np.arange(0, 152, 50)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt_a,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3 * factor), int(40e3 * factor)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt_a,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 0.03)
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Acc_y_FFT.png'), dpi=300)
+plt.show()
+
+
+
+# Plot Aluminum peak at 750 Hz
+fig, axs = plt.subplots(figsize=(5, 8))
+ni, nf = int(25e3 * factor), int(29e3 * factor)
+axs.plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt_a,
+    label=[f'Hole {h}' for h in id_holes],
+)
+axs.set_xlim(0.74, 0.76)
+axs.set_ylim(0, 0.011)
+# Put only 4 ticks in x axis
+axs.set_xticks(np.linspace(0.74, 0.76, 5))
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Acc_y_FFT_750Hz.png'), dpi=300)
+plt.show()
+
+
+
+#%%
+factor = dt_f/dt_a
+
+# Frequency spectrum - Acc Z
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(8, 8))
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = int(25e3 * factor), int(29e3 * factor)
+id_holes = np.arange(0, 152, 50)
+freqs = np.fft.rfftfreq(nf-ni, dt)
+
+axs[0].set_title('Aluminum')
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt_a,
+    label=[f'Hole {h}' for h in id_holes],
+)
+
+axs[1].set_title('CFRP')
+ni, nf = int(36e3 * factor), int(40e3 * factor)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data[:, ni:nf], axis=1)).T*dt_a,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].set_ylabel('Magnitude FFT')
+axs[1].set_ylabel('Magnitude FFT')
+
+axs[0].legend()
+axs[1].set_xlim(0, 1)
+axs[1].set_ylim(0, 0.03)
+
+fig.savefig(
+    os.path.join(dir, f'Tool_{tool}_Acc_z_FFT.png'), dpi=300)
+plt.show()
+
+
 
 
 
@@ -633,4 +961,5 @@ plt.title(f'Tool {tool} - {features[id_feat]}')
 plt.legend(id_holes)
 plt.show()
 
-# %%
+
+
