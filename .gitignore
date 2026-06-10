@@ -1,6 +1,8 @@
+.env
 *.Rmd
 .Rproj.user/
 *.xlsx
 *.Rproj
 .vscode/
 images/*_Report/
+*__pycache__/
