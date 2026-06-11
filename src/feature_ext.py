@@ -11,6 +11,57 @@ import helper as helper
 data_file = helper.get_files('Kistler', 3)
 features = ['Fz']
 data, dt = helper.clean_data(data_file, features)
+data = data[:, 0]
+
+# %%
+filt_pmts = [
+    {'wp': 10, 'ws': 40, 'ftype': 'cheby1'},
+    {'wp': [35, 45], 'ws': [30, 50], 'ftype': 'ellip'},
+    {'wp': [136, 145], 'ws': [125, 149], 'ftype': 'ellip'},
+    {'wp': [155, 165], 'ws': [151, 175], 'ftype': 'ellip'},
+    {'wp': [290, 310], 'ws': [280, 320], 'ftype': 'ellip'},
+    {'wp': [590, 610], 'ws': [580, 620], 'ftype': 'ellip'},
+]
+delays = [
+    0,
+    1310//(4*5), # 40 Hz
+    344 // (5*4), # 145 Hz
+    327 // (5*4), # 155 Hz
+    168 // (5*4), # 300 Hz
+    84 // (5*4), # 600 Hz
+]
+max_delay = max(delays)
+n_h, n_ts = data.shape
+ft_data = np.zeros((n_h, len(filt_pmts), n_ts - max_delay), dtype=float)
+for i, pmt in enumerate(filt_pmts):
+    system = scipy.signal.iirdesign(
+        gpass=1,
+        gstop=30,
+        analog=False,
+        output='sos',
+        fs=1/dt,
+        **pmt,
+    )
+    fdata = scipy.signal.sosfilt(system, data, axis=-1)
+    if i > 0:
+        fdata = fdata[..., max_delay:] + 1j*fdata[..., max_delay-delays[i]:-delays[i]]
+    else:
+        fdata = fdata[..., max_delay:]
+    fdata = np.abs(fdata)
+    ft_data[:, i, :] = fdata
+
+# %%
+fig, axs = plt.subplots(ncols=1)
+axst = axs.twinx()
+
+h = 100
+axs.plot(ft_data[h, 0], label='0 Hz', color='b')
+axst.plot(ft_data[h, 5], label=' Hz', color='r')
+axs.set_ylabel('0 Hz', color='b')
+axst.set_ylabel('40 Hz', color='r')
+axs.legend()
+axs.set_xlim(0, None)
+plt.show()
 
 # %%
 # ==== Design filter: part I ====
@@ -69,182 +120,6 @@ fig, axs = plt.subplots(ncols=1)
 axs.plot(fx[1:], label='Filtered')
 axs.legend()
 axs.set_xlim(0, None)
-
-plt.show()
-
-
-# %%
-# ===== Frequency: 600 Hz =====
-wp = [590, 610]
-ws = [580, 620]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-delay = 84 // (5*4)
-fdata = fdata[..., delay:] + 1j*fdata[..., :-delay]
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-hole = 120
-axst.plot(
-    data[hole, 0, delay:], label='Original', color='b', alpha=0.3)
-axs.plot(
-    np.abs(fdata[hole, 0, :]), label='Filtered', color='r')
-axst.set_ylabel('Original', color='b')
-axs.set_ylabel('Filtered', color='r')
-
-plt.show()
-
-# %%
-# ===== Frequency: 145 Hz =====
-wp = [136, 145]
-ws = [125, 149]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-delay = 344 // (5*4)
-fdata = fdata[..., delay:] + 1j*fdata[..., :-delay]
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-hole = 10
-axst.plot(
-    data[hole, 0, delay:], label='Original', color='b', alpha=0.3)
-axs.plot(
-    np.abs(fdata[hole, 0, :]), label='Filtered', color='r')
-axst.set_ylabel('Original', color='b')
-axs.set_ylabel('Filtered', color='r')
-
-plt.show()
-
-# %%
-# ===== Frequency: 155 Hz =====
-wp = [155, 165]
-ws = [151, 175]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-delay = 327 // (5*4)
-fdata = fdata[..., delay:] + 1j*fdata[..., :-delay]
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-hole = 10
-axst.plot(
-    data[hole, 0, delay:], label='Original', color='b', alpha=0.3)
-axs.plot(
-    np.abs(fdata[hole, 0, :]), label='Filtered', color='r')
-axst.set_ylabel('Original', color='b')
-axs.set_ylabel('Filtered', color='r')
-
-plt.show()
-
-# %%
-# ===== Frequency: 40 Hz =====
-wp = [35, 45]
-ws = [30, 50]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-delay = 1310//(4*5)
-fdata = fdata[..., delay:] + 1j*fdata[..., :-delay]
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-hole = 100
-axst.plot(
-    data[hole, 0, delay:], label='Original', color='b', alpha=0.3)
-axs.plot(
-    np.abs(fdata[hole, 0, :]), label='Filtered', color='r')
-axst.set_ylabel('Original', color='b')
-axs.set_ylabel('Filtered', color='r')
-
-plt.show()
-
-# %%
-# ===== Frequency: 300 Hz =====
-wp = [290, 310]
-ws = [280, 320]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-delay = 168 // (5*4)
-fdata = fdata[..., delay:] + 1j*fdata[..., :-delay]
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-hole = 2
-axst.plot(
-    data[hole, 0, delay:], label='Original', color='b', alpha=0.3)
-axs.plot(
-    np.abs(fdata[hole, 0, :]), label='Filtered', color='r')
-axst.set_ylabel('Original', color='b')
-axs.set_ylabel('Filtered', color='r')
 
 plt.show()
 
