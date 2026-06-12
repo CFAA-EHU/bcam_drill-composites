@@ -82,8 +82,8 @@ data, dt = clean_data(data_file, features)
 
 # %%
 # ==== Design filter: part I ====
-wp = [35, 45]
-ws = [30, 50]
+wp = [155, 165]
+ws = [151, 175]
 gpass = 1
 gstop = 30
 ftype = 'ellip'

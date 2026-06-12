@@ -14,6 +14,7 @@ data, dt = helper.clean_data(data_file, features)
 data = data[:, 0]
 
 # %%
+# ==== Extract features ====
 filt_pmts = [
     {'wp': 10, 'ws': 40, 'ftype': 'cheby1'},
     {'wp': [35, 45], 'ws': [30, 50], 'ftype': 'ellip'},
@@ -24,7 +25,7 @@ filt_pmts = [
 ]
 delays = [
     0,
-    1310//(4*5), # 40 Hz
+    1310 // (5*4), # 40 Hz
     344 // (5*4), # 145 Hz
     327 // (5*4), # 155 Hz
     168 // (5*4), # 300 Hz
@@ -51,83 +52,115 @@ for i, pmt in enumerate(filt_pmts):
     ft_data[:, i, :] = fdata
 
 # %%
+# === Classify using SVN ===
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
+
+nh, _, nt =ft_data.shape
+
+n_ai, n_af = int(19e3), int(25e3)
+n_ci, n_cf = int(30e3), int(36e3)
+
+rng = np.random.default_rng(1234)
+children = rng.spawn(3)
+idx_t = children[0].choice(nh, size=30, replace=False)
+# Pick 200 distinct time samples per selected tool in [n_ai, n_af).
+idx_m = np.vstack([
+    children[1].choice(np.arange(n_ai, n_af), size=200, replace=False)
+    for _ in idx_t
+])
+xa = np.take_along_axis(ft_data[idx_t], idx_m[:, None, :], axis=2)
+
+# Pick 200 distinct time samples per selected tool in [n_ci, n_cf).
+idx_m = np.vstack([
+    children[1].choice(np.arange(n_ci, n_cf), size=200, replace=False)
+    for _ in idx_t
+])
+xc = np.take_along_axis(ft_data[idx_t], idx_m[:, None, :], axis=2)
+del idx_m
+
+# Reshape xa and xc to (n_samples, n_features)
+n_samples = xa.shape[0] * xa.shape[2]
+n_features = xa.shape[1]
+xa = xa.transpose(0, 2, 1).reshape(n_samples, n_features)
+xc = xc.transpose(0, 2, 1).reshape(n_samples, n_features)
+
+# Merge xa and xc into a single dataset, and create labels
+X = np.vstack([xa, xc])
+y = np.hstack([np.zeros(xa.shape[0]), np.ones(xc.shape[0])])
+
+sc = StandardScaler()
+X = sc.fit_transform(X)
+
+model = SVC(
+    C=1.,
+    kernel='linear'
+)
+model.fit(X, y)
+
+# %%
+# === 1d Plot of data ====
+X_proj = X @ model.coef_.T
+# Create an histogram of the projected data
+plt.hist(X_proj[:xa.shape[0], 0], bins=30, alpha=0.5, label='Aluminum')
+plt.hist(X_proj[xa.shape[0]:, 0], bins=30, alpha=0.5, label='CPRF')
+plt.xlabel('SVM component')
+plt.legend()
+plt.show()
+
+# %%
+# === 2d Plot of data ====
+coefs = model.coef_
+basis = scipy.linalg.qr(coefs.T, mode='full')[0]
+coefs = coefs[0]
+
+# Project the data onto the space spanned by basis[:, 1:]
+X_proj = X @ basis[:, 1:]
+
+# Make a PCA of the projected data
+from sklearn.decomposition import PCA
+pca = PCA()
+pca.fit(X_proj)
+
+# Project data to main component and coefs
+comp0 = pca.components_[0]
+comp0 = basis[:, 1:] @ comp0
+basis = np.concatenate(
+    [coefs[:, None], comp0[:, None]], axis=1)
+X_proj = X @ basis
+
+fig, axs = plt.subplots(ncols=1)
+
+axs.scatter(X_proj[:xa.shape[0], 0], X_proj[:xa.shape[0], 1], label='Aluminum', alpha=0.5)
+axs.scatter(X_proj[xa.shape[0]:, 0], X_proj[xa.shape[0]:, 1], label='CPRF', alpha=0.5)
+axs.set_xlabel('SVM component')
+axs.set_ylabel('PCA component')
+axs.legend()
+plt.show()
+
+
+# %%
+# === Plot features ===
 fig, axs = plt.subplots(ncols=1)
 axst = axs.twinx()
 
-h = 100
-axs.plot(ft_data[h, 0], label='0 Hz', color='b')
-axst.plot(ft_data[h, 5], label=' Hz', color='r')
-axs.set_ylabel('0 Hz', color='b')
-axst.set_ylabel('40 Hz', color='r')
+h = 123
+axs.plot(ft_data[h, 0], label='A Hz', color='b')
+axst.plot(ft_data[h, 1], label='B Hz', color='r')
+axs.set_ylabel('A Hz', color='b')
+axst.set_ylabel('B Hz', color='r')
 axs.legend()
 axs.set_xlim(0, None)
 plt.show()
 
-# %%
-# ==== Design filter: part I ====
-wp = [218, 228]
-ws = [206, 240]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='ba',
-    fs=1/dt,
-)
 
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
 
-w, h = scipy.signal.freqz(*system, worN=2**12, fs=1/dt)
-axs.plot(w, np.abs(h))
-axs.set_ylabel('Magnitude', color='b')
-
-w, gd = scipy.signal.group_delay(system, w=2**11, fs=1/dt)
-axst.plot(w, gd, 'r')
-axst.set_ylabel('Group delay (samples)', color='r')
-
-axs.set_xlim(208, 238)
-
-plt.show()
-
-# %%
-# ==== Design filter: part II ====
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-x = np.zeros(2**13)
-L = 1
-x[:L] = 1/(L*dt)
-fx = scipy.signal.sosfilt(system, x)
-
-fig, axs = plt.subplots(ncols=1)
-
-# ax.plot(x, label='Original')
-axs.plot(fx[1:], label='Filtered')
-axs.legend()
-axs.set_xlim(0, None)
-
-plt.show()
 
 # %%
 # === Plots ====
 # Time series
 plt.plot(
-    data[0, 0],
+    data[100],
     # label=['x', 'y', 'z'],
 )
 plt.legend()
