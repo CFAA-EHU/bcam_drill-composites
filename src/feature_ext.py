@@ -2,6 +2,8 @@
 # ==== Import packages ====
 import numpy as np
 import scipy
+from sklearn.preprocessing import StandardScaler
+from sklearn.decomposition import PCA
 import matplotlib.pyplot as plt
 
 import helper as helper
@@ -12,6 +14,8 @@ data_file = helper.get_files('Kistler', 3)
 features = ['Fz']
 data, dt = helper.clean_data(data_file, features)
 data = data[:, 0]
+# Remove mean for each hole using the first 5000 time samples.
+data = data - np.mean(data[:, :5000], axis=1, keepdims=True)
 
 # %%
 # ==== Extract features ====
@@ -43,7 +47,8 @@ for i, pmt in enumerate(filt_pmts):
         fs=1/dt,
         **pmt,
     )
-    fdata = scipy.signal.sosfilt(system, data, axis=-1)
+    fdata = scipy.signal.sosfilt(
+        system, data, axis=-1)
     if i > 0:
         fdata = fdata[..., max_delay:] + 1j*fdata[..., max_delay-delays[i]:-delays[i]]
     else:
@@ -51,10 +56,21 @@ for i, pmt in enumerate(filt_pmts):
     fdata = np.abs(fdata)
     ft_data[:, i, :] = fdata
 
+plt.plot(ft_data[0, 0])
+plt.plot(ft_data[23, 0])
+plt.show()
+
+# %%
+# Limit times for free drilling
+ni, nf = int(5e3), int(10e3)
+
+# Compute mean and covariance matrix of fdata, using all holes during free drilling
+X = ft_data[..., ni:nf]
+pca_free = PCA().fit(X.transpose(0, 2, 1).reshape(-1, X.shape[1]))
+
 # %%
 # === Classify using SVN ===
-from sklearn.preprocessing import StandardScaler
-from sklearn.svm import SVC
+from sklearn.svm import LinearSVC
 
 nh, _, nt =ft_data.shape
 
@@ -63,17 +79,18 @@ n_ci, n_cf = int(30e3), int(36e3)
 
 rng = np.random.default_rng(1234)
 children = rng.spawn(3)
-idx_t = children[0].choice(nh, size=30, replace=False)
-# Pick 200 distinct time samples per selected tool in [n_ai, n_af).
+idx_t = children[0].choice(nh, size=50, replace=False)
+# Pick distinct time samples per selected tool in [n_ai, n_af).
+ts_train = 500
 idx_m = np.vstack([
-    children[1].choice(np.arange(n_ai, n_af), size=200, replace=False)
+    children[1].choice(np.arange(n_ai, n_af), size=ts_train, replace=False)
     for _ in idx_t
 ])
 xa = np.take_along_axis(ft_data[idx_t], idx_m[:, None, :], axis=2)
 
-# Pick 200 distinct time samples per selected tool in [n_ci, n_cf).
+# Pick distinct time samples per selected tool in [n_ci, n_cf).
 idx_m = np.vstack([
-    children[1].choice(np.arange(n_ci, n_cf), size=200, replace=False)
+    children[1].choice(np.arange(n_ci, n_cf), size=ts_train, replace=False)
     for _ in idx_t
 ])
 xc = np.take_along_axis(ft_data[idx_t], idx_m[:, None, :], axis=2)
@@ -87,73 +104,74 @@ xc = xc.transpose(0, 2, 1).reshape(n_samples, n_features)
 
 # Merge xa and xc into a single dataset, and create labels
 X = np.vstack([xa, xc])
+# Labels: 0 is aluminum, 1 is CPRF
 y = np.hstack([np.zeros(xa.shape[0]), np.ones(xc.shape[0])])
 
 sc = StandardScaler()
 X = sc.fit_transform(X)
 
-model = SVC(
+# Transform pca_free mean using the same scaler
+pca_free_mean_scaled = sc.transform(pca_free.mean_.reshape(1, -1))
+
+# Center X at pca_free mean
+# X -= pca_free_mean_scaled
+
+model = LinearSVC(
     C=1.,
-    kernel='linear'
+    fit_intercept=True,
 )
 model.fit(X, y)
 
 # %%
-# === 1d Plot of data ====
-X_proj = X @ model.coef_.T
-# Create an histogram of the projected data
-plt.hist(X_proj[:xa.shape[0], 0], bins=30, alpha=0.5, label='Aluminum')
-plt.hist(X_proj[xa.shape[0]:, 0], bins=30, alpha=0.5, label='CPRF')
-plt.xlabel('SVM component')
+coefs = model.coef_[0]
+# Project X to coefs
+X_proj = X @ coefs
+
+# Plot histogram of projections for each class
+plt.hist(X_proj[y == 0], bins=30, label='Aluminum')
+plt.hist(X_proj[y == 1], bins=30, label='CPRF')
 plt.legend()
+plt.xlabel('Projection onto SVM coefficients')
 plt.show()
 
 # %%
-# === 2d Plot of data ====
-coefs = model.coef_
-basis = scipy.linalg.qr(coefs.T, mode='full')[0]
-coefs = coefs[0]
+coefs = np.zeros(X.shape[1])
+coefs[0] = 1.0
+# Project X to coefs
+X_proj = X @ coefs
 
-# Project the data onto the space spanned by basis[:, 1:]
-X_proj = X @ basis[:, 1:]
-
-# Make a PCA of the projected data
-from sklearn.decomposition import PCA
-pca = PCA()
-pca.fit(X_proj)
-
-# Project data to main component and coefs
-comp0 = pca.components_[0]
-comp0 = basis[:, 1:] @ comp0
-basis = np.concatenate(
-    [coefs[:, None], comp0[:, None]], axis=1)
-X_proj = X @ basis
-
-fig, axs = plt.subplots(ncols=1)
-
-axs.scatter(X_proj[:xa.shape[0], 0], X_proj[:xa.shape[0], 1], label='Aluminum', alpha=0.5)
-axs.scatter(X_proj[xa.shape[0]:, 0], X_proj[xa.shape[0]:, 1], label='CPRF', alpha=0.5)
-axs.set_xlabel('SVM component')
-axs.set_ylabel('PCA component')
-axs.legend()
+# Plot histogram of projections for each class
+plt.hist(X_proj[y == 0], bins=30, label='Aluminum', alpha=0.5)
+plt.hist(X_proj[y == 1], bins=30, label='CPRF', alpha=0.5)
+plt.legend()
+plt.xlabel('Projection onto SVM coefficients')
 plt.show()
 
+# %%
+# === Plot projection in time ===
+# Project ft_data to coefs
+ft_data_proj = np.einsum('ijk,j->ik', ft_data, coefs)
+
+h = np.arange(0, 151, 30)
+plt.plot(ft_data_proj[h].T, label=h)
+plt.xlabel('Time samples')
+plt.ylabel('Projection onto SVM coefficients')
+plt.legend()
+plt.show()
 
 # %%
 # === Plot features ===
 fig, axs = plt.subplots(ncols=1)
 axst = axs.twinx()
 
-h = 123
-axs.plot(ft_data[h, 0], label='A Hz', color='b')
-axst.plot(ft_data[h, 1], label='B Hz', color='r')
+h = 54
+axs.plot(ft_data[0, 0], label='A Hz', color='b')
+axst.plot(ft_data[40, 0], label='B Hz', color='r')
 axs.set_ylabel('A Hz', color='b')
 axst.set_ylabel('B Hz', color='r')
 axs.legend()
 axs.set_xlim(0, None)
 plt.show()
-
-
 
 
 # %%
