@@ -10,7 +10,7 @@ import helper as helper
 
 # %%
 # ==== Load data ====
-data_file = helper.get_files('Kistler', 3)
+data_file = helper.get_files('Kistler', 4)
 features = ['Fz']
 data, dt = helper.clean_data(data_file, features)
 data = data[:, 0]
@@ -56,10 +56,6 @@ for i, pmt in enumerate(filt_pmts):
     fdata = np.abs(fdata)
     ft_data[:, i, :] = fdata
 
-plt.plot(ft_data[0, 0])
-plt.plot(ft_data[23, 0])
-plt.show()
-
 # %%
 # Limit times for free drilling
 ni, nf = int(5e3), int(10e3)
@@ -75,7 +71,7 @@ from sklearn.svm import LinearSVC
 nh, _, nt =ft_data.shape
 
 n_ai, n_af = int(19e3), int(25e3)
-n_ci, n_cf = int(30e3), int(36e3)
+n_ci, n_cf = int(31e3), int(37e3)
 
 rng = np.random.default_rng(1234)
 children = rng.spawn(3)
@@ -110,12 +106,6 @@ y = np.hstack([np.zeros(xa.shape[0]), np.ones(xc.shape[0])])
 sc = StandardScaler()
 X = sc.fit_transform(X)
 
-# Transform pca_free mean using the same scaler
-pca_free_mean_scaled = sc.transform(pca_free.mean_.reshape(1, -1))
-
-# Center X at pca_free mean
-# X -= pca_free_mean_scaled
-
 model = LinearSVC(
     C=1.,
     fit_intercept=True,
@@ -135,25 +125,16 @@ plt.xlabel('Projection onto SVM coefficients')
 plt.show()
 
 # %%
-coefs = np.zeros(X.shape[1])
-coefs[0] = 1.0
-# Project X to coefs
-X_proj = X @ coefs
-
-# Plot histogram of projections for each class
-plt.hist(X_proj[y == 0], bins=30, label='Aluminum', alpha=0.5)
-plt.hist(X_proj[y == 1], bins=30, label='CPRF', alpha=0.5)
-plt.legend()
-plt.xlabel('Projection onto SVM coefficients')
-plt.show()
-
-# %%
 # === Plot projection in time ===
 # Project ft_data to coefs
-ft_data_proj = np.einsum('ijk,j->ik', ft_data, coefs)
+nh, nf, nt = ft_data.shape
+ft_data_ = sc.transform(ft_data.transpose(0, 2, 1).reshape(-1, nf))
+ft_data_ = ft_data_.reshape(nh, nt, nf).transpose(0, 2, 1)
+ft_data_proj = np.einsum('ijk,j->ik', ft_data_, coefs)
 
-h = np.arange(0, 151, 30)
-plt.plot(ft_data_proj[h].T, label=h)
+h = 114
+plt.plot(ft_data_proj[h].T, label='svc')
+plt.plot((3e1)*np.diff(ft_data[h, 0], n=1)**2+0.12, label='mean')
 plt.xlabel('Time samples')
 plt.ylabel('Projection onto SVM coefficients')
 plt.legend()
