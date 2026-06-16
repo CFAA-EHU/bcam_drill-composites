@@ -1,12 +1,31 @@
 # %%
 # ==== Import packages ====
+import os
+from pathlib import Path
+import sys
+
 import numpy as np
 import scipy
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
+import cmdstanpy
+import arviz as az
 import matplotlib.pyplot as plt
 
 import helper as helper
+
+
+def _configure_cmdstan_from_env() -> None:
+    """Ensure cmdstanpy can find CmdStan installed inside the active env."""
+    if os.environ.get('CMDSTAN'):
+        return
+
+    cmdstan_candidate = Path(sys.executable).resolve().parent / 'cmdstan'
+    if cmdstan_candidate.exists():
+        cmdstanpy.set_cmdstan_path(str(cmdstan_candidate))
+
+
+_configure_cmdstan_from_env()
 
 # %%
 # ==== Load data ====
@@ -14,8 +33,6 @@ data_file = helper.get_files('Kistler', 4)
 features = ['Fz']
 data, dt = helper.clean_data(data_file, features)
 data = data[:, 0]
-# Remove mean for each hole using the first 5000 time samples.
-data = data - np.mean(data[:, :5000], axis=1, keepdims=True)
 
 # %%
 # ==== Extract features ====
@@ -101,11 +118,42 @@ xc = xc.transpose(0, 2, 1).reshape(n_samples, n_features)
 # Merge xa and xc into a single dataset, and create labels
 X = np.vstack([xa, xc])
 # Labels: 0 is aluminum, 1 is CPRF
-y = np.hstack([np.zeros(xa.shape[0]), np.ones(xc.shape[0])])
+y = np.hstack(
+    [np.zeros(xa.shape[0], dtype=int), np.ones(xc.shape[0], dtype=int)])
 
 sc = StandardScaler()
 X = sc.fit_transform(X)
 
+# %%
+data = {
+    'N': X.shape[0],
+    'K': X.shape[1],
+    'X': X,
+    'y': y,
+}
+
+fmodel = os.path.join('src', 'logit.stan')
+model = cmdstanpy.CmdStanModel(stan_file=fmodel)
+model.sample(
+    data=data,
+    iter_warmup=1000,
+    iter_sampling=1000,
+    output_dir=os.path.join('src', 'stan_output')
+)
+
+# %%
+# Get list of samples in the output directory
+output_dir = os.path.join('src', 'stan_output')
+model = cmdstanpy.from_csv(output_dir)
+
+# Load the samples into an ArviZ DataTree
+idata = az.from_cmdstanpy(model)
+
+# %%
+az.plot_trace(idata)
+plt.show()
+
+# %%
 model = LinearSVC(
     C=1.,
     fit_intercept=True,

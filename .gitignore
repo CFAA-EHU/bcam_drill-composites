@@ -6,3 +6,5 @@
 .vscode/
 images/*_Report/
 *__pycache__/
+*stan_output/
+src/logit

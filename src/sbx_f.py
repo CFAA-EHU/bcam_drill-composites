@@ -12,6 +12,121 @@ import pywt
 import matplotlib.pyplot as plt
 
 # %%
+# ==== Synthetic 2D dataset (balanced, easy linear separation) ====
+def make_gaussian_mixture_2d(
+    n_per_class: int = 600,
+    random_state: int = 1234,
+):
+    """Generate two balanced 2D classes from multiple Gaussian centers.
+
+    Returns:
+        X: shape (2*n_per_class, 2)
+        y: shape (2*n_per_class,) with labels {0, 1}
+    """
+    rng = np.random.default_rng(random_state)
+
+    # Centers are split by x=0, making the classes linearly separable.
+    centers_0 = np.array([
+        [-3.0, -2.0],
+        [-2.5,  1.8],
+        [-1.5, -0.2],
+    ])
+    centers_1 = np.array([
+        [1.6, -1.7],
+        [2.6,  2.0],
+        [3.1,  0.1],
+    ])
+
+    std_0 = np.array([0.35, 0.40, 0.30])
+    std_1 = np.array([0.35, 0.40, 0.30])
+
+    k0 = centers_0.shape[0]
+    k1 = centers_1.shape[0]
+    n0 = np.full(k0, n_per_class // k0)
+    n1 = np.full(k1, n_per_class // k1)
+    n0[:n_per_class % k0] += 1
+    n1[:n_per_class % k1] += 1
+
+    X0 = np.vstack([
+        rng.normal(loc=mu, scale=s, size=(n, 2))
+        for mu, s, n in zip(centers_0, std_0, n0)
+    ])
+    X1 = np.vstack([
+        rng.normal(loc=mu, scale=s, size=(n, 2))
+        for mu, s, n in zip(centers_1, std_1, n1)
+    ])
+
+    y0 = np.zeros(X0.shape[0], dtype=int)
+    y1 = np.ones(X1.shape[0], dtype=int)
+
+    X = np.vstack([X0, X1])
+    y = np.concatenate([y0, y1])
+
+    perm = rng.permutation(X.shape[0])
+    X = X[perm]
+    y = y[perm]
+    return X, y
+
+
+X_syn, y_syn = make_gaussian_mixture_2d(n_per_class=700, random_state=42)
+
+fig, ax = plt.subplots(figsize=(7, 6))
+ax.scatter(X_syn[y_syn == 0, 0], X_syn[y_syn == 0, 1], s=14, alpha=0.7, label='Class 0')
+ax.scatter(X_syn[y_syn == 1, 0], X_syn[y_syn == 1, 1], s=14, alpha=0.7, label='Class 1')
+
+# Reference linear separator.
+ax.axvline(0.0, color='k', linestyle='--', linewidth=1.2, label='x = 0')
+
+ax.set_xlabel('x1')
+ax.set_ylabel('x2')
+ax.set_title('Synthetic 2D dataset (balanced classes, Gaussian mixtures)')
+ax.legend()
+ax.grid(alpha=0.2)
+plt.show()
+
+# %%
+def lk(r, theta, b, data):
+    assert r > 0, "r must be positive"
+    assert -np.pi <= theta <= np.pi, "theta must be in [0, 2*pi]"
+
+    X, y = data
+    w = np.array([np.cos(theta), np.sin(theta)]) / r
+    sigma = scipy.special.expit(w@X.T + b)
+    sigma = np.mean(np.log(sigma[y == 1]) + np.log(1 - sigma[y == 0]))
+    return sigma
+
+# %%
+# Surface plot of (r, theta) -> lk(r, theta, 0, (X_syn, y_syn)).
+r_vals = np.linspace(0., 10.0, 500)
+theta_vals = np.linspace(-np.pi/8, np.pi/8, 300)
+R, Theta = np.meshgrid(r_vals, theta_vals, indexing='xy')
+Z = np.full_like(R, np.nan, dtype=float)
+
+for i, theta in enumerate(theta_vals):
+    for j, r in enumerate(r_vals):
+        if r > 0.0:
+            Z[i, j] = lk(r, theta, 0.0, (X_syn, y_syn))
+
+fig = plt.figure(figsize=(9, 6))
+ax = fig.add_subplot(111, projection='3d')
+surf = ax.plot_surface(R, Theta, Z, cmap='viridis', linewidth=0, antialiased=True)
+ax.set_xlabel('r')
+ax.set_ylabel('theta (rad)')
+ax.set_zlabel('lk')
+ax.set_title('Surface: lk(r, theta, 0, (X_syn, y_syn))')
+fig.colorbar(surf, ax=ax, shrink=0.75, pad=0.1, label='lk')
+plt.show()
+
+# %%
+theta_vals = np.linspace(-0.1*np.pi, 0.1*np.pi, 400)
+
+plt.plot(theta_vals, [lk(100., theta, 0.0, (X_syn, y_syn)) for theta in theta_vals])
+plt.xlabel('theta (rad)')
+plt.ylabel('lk')
+plt.grid(alpha=0.2)
+plt.show()
+
+# %%
 ptrn = re.compile(
     r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P\d+_C(?P<col>\d+)')
 
