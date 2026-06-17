@@ -3,6 +3,8 @@
 import os
 import re
 import json
+import helper as helpers
+
 
 import pandas as pd
 import numpy as np
@@ -405,4 +407,39 @@ axs[1].set_ylim(0, 0.1)
 
 
 plt.show()
+# %%
+
+files_ = helpers.get_files('Kistler', 3)
+feature = ['Fz']
+
+# df = []
+# for f in files_:
+#     dfs = pd.read_csv(os.path.join('data', 'raw', f))
+#     df.append(dfs)
+
+
+df_ , dt = helpers.clean_data(files_, feature)
+#df_ = pd.concat(df, ignore_index= True)
+
+#%%
+plt.figure(figsize=(10,5))
+
+for i in range(1, 4):
+    t = df[i]['t'].values
+    y = df[i][feature].values
+    
+    dy = np.diff(y)
+    t_mid = t[1:]
+    
+    plt.plot(t_mid, dy, alpha=0.9)
+
+plt.xlabel('t')
+plt.ylabel('dFz')
+plt.show()
+
+# %%
+h = np.arange(0, 100, 50)
+plt.plot(df_[h, 0].T)
+plt.show()
+
 # %%

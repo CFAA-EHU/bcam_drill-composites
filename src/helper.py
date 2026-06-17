@@ -9,7 +9,7 @@ import pandas as pd
 import numpy as np
 
 ptrn = re.compile(
-    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P\d+_C(?P<col>\d+)')
+    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P(?P<p>\d+)_C(?P<col>\d+)_L1')
 
 folder = os.path.join('data', 'raw')
 def get_files(sensor:str, tool:int, col:int = None):
@@ -17,15 +17,18 @@ def get_files(sensor:str, tool:int, col:int = None):
     file = [f for f in file if ptrn.match(f)]
     file = [f for f in file if ptrn.match(f).group('sensor') == sensor]
     file = [f for f in file if ptrn.match(f).group('tool') == str(tool)]
+       
     if col is not None:
         file = [f for f in file if ptrn.match(f).group('col') == str(col)]
     else:
-        file = sorted(file, key = lambda f: int(ptrn.match(f).group('col')))
+        file = sorted(file, key = lambda f: (
+            int(ptrn.match(f).group('p')),
+            int(ptrn.match(f).group('col'))
+        ))
     return file
 
 
-# This function assumes that the files come sorted. <- solved
-# TODO: make this function more robust.
+
 def clean_data(files : str|list[str], features: list[str]):
     if isinstance(files, str):
         files = [files]
