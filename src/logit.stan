@@ -7,12 +7,20 @@ data {
 
 parameters {
     vector[K] beta; // regression coefficients
+    real bias_sc; // intercept
+    real<lower=0> sigma; // standard deviation for the prior on beta
+}
+
+transformed parameters {
+    real<lower=0> bias = bias_sc*dot_self(beta);
 }
 
 model {
     // Priors
-    beta ~ normal(0, 5); // weakly informative prior for coefficients
+    sigma ~ exponential(0.1);
+    beta ~ normal(0, sigma);
+    bias_sc ~ normal(0, 1.);
 
     // Likelihood
-    y ~ bernoulli_logit(X * beta);
+    y ~ bernoulli_logit(X * beta + bias);
 }

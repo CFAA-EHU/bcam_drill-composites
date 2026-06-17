@@ -1,8 +1,8 @@
 # %%
 # ==== Import packages ====
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 
 import numpy as np
 import scipy
@@ -10,11 +10,13 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 import cmdstanpy
 import arviz as az
+import matplotlib
 import matplotlib.pyplot as plt
 
 import helper as helper
 
 
+matplotlib.use("TkAgg")
 def _configure_cmdstan_from_env() -> None:
     """Ensure cmdstanpy can find CmdStan installed inside the active env."""
     if os.environ.get('CMDSTAN'):
@@ -150,8 +152,31 @@ model = cmdstanpy.from_csv(output_dir)
 idata = az.from_cmdstanpy(model)
 
 # %%
-az.plot_trace(idata)
+beta = az.extract(idata, var_names=['beta', 'bias'], num_samples=100)
+beta_ = beta['beta'].to_numpy()
+bias_ = beta['bias'].to_numpy()
+del beta
+
+X_proj = np.mean(X@beta_ + bias_, axis=1)
+sigmoid = scipy.special.expit
+fig, axs = plt.subplots(ncols=1)
+axst = axs.twinx()
+
+# Plot histogram of projections for each class
+axs.hist(X_proj[y == 0], bins=30, label='Aluminum')
+axs.hist(X_proj[y == 1], bins=30, label='CPRF')
+
+axs.legend()
+axs.set_xlabel('Projection onto SVM coefficients')
 plt.show()
+
+# %%
+az.plot_dist(
+    idata,
+    var_names=['beta', 'bias'],
+)
+plt.show()
+# plt.ion()
 
 # %%
 model = LinearSVC(
