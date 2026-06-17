@@ -6,20 +6,32 @@ data {
 }
 
 parameters {
-    vector[K] beta; // regression coefficients
-    real bias_sc; // intercept
-    real<lower=0> sigma; // standard deviation for the prior on beta
+    real<lower=0> r;
+    vector[K] theta_;
+    real trans;
 }
 
 transformed parameters {
-    real<lower=0> bias = bias_sc*dot_self(beta);
+    vector[K] beta;
+    {
+        vector[K] theta;
+        if (dot_self(theta_) > 1e-8) {
+            theta = theta_ / sqrt(dot_self(theta_));
+        } else {
+            theta = rep_vector(0, K);
+            theta[0] = 1.;
+        }
+        beta = r * theta;
+    }
+
+    real bias = r * trans;
 }
 
 model {
     // Priors
-    sigma ~ exponential(0.1);
-    beta ~ normal(0, sigma);
-    bias_sc ~ normal(0, 1.);
+    r ~ weibull(2., 1.);
+    theta_ ~ normal(0, 1);
+    trans ~ normal(0, 1);
 
     // Likelihood
     y ~ bernoulli_logit(X * beta + bias);

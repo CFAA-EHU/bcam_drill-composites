@@ -171,12 +171,13 @@ axs.set_xlabel('Projection onto SVM coefficients')
 plt.show()
 
 # %%
-az.plot_dist(
+az.plot_pair(
     idata,
-    var_names=['beta', 'bias'],
+    var_names=['theta_', 'r'],
+    coords={'theta__dim_0': [0, 1, 2]},
+    visuals={'divergence': True},
 )
 plt.show()
-# plt.ion()
 
 # %%
 model = LinearSVC(
@@ -269,6 +270,13 @@ axs[0].legend()
 axs[1].legend()
 axs[1].set_xlim(0, None)
 axs[1].set_ylim(0, None)
+plt.show()
+
+# %%
+# Plot inverse gamma distribution
+x = np.linspace(0, 2, 500)
+y = scipy.stats.invgamma.pdf(x, a=1.5, scale=0.5)
+plt.plot(x, y)
 plt.show()
 
 # %%
