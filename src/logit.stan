@@ -6,32 +6,24 @@ data {
 }
 
 parameters {
-    real<lower=0> r;
-    vector[K] theta_;
+    real<lower=0> z;
+    unit_vector[K] theta;
     real trans;
+    // vector[K] beta; // regression coefficients
+    // real bias;
 }
 
 transformed parameters {
-    vector[K] beta;
-    {
-        vector[K] theta;
-        if (dot_self(theta_) > 1e-8) {
-            theta = theta_ / sqrt(dot_self(theta_));
-        } else {
-            theta = rep_vector(0, K);
-            theta[0] = 1.;
-        }
-        beta = r * theta;
-    }
-
-    real bias = r * trans;
+    vector[K] beta = sqrt(z) * theta;
+    real bias = sqrt(z) * trans;
 }
 
 model {
     // Priors
-    r ~ weibull(2., 1.);
-    theta_ ~ normal(0, 1);
+    z ~ gamma(1/2., 0.5/(1^2));
     trans ~ normal(0, 1);
+    // beta ~ normal(0, 1);
+    // bias ~ normal(0, 1);
 
     // Likelihood
     y ~ bernoulli_logit(X * beta + bias);

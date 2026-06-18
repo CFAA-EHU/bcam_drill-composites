@@ -144,7 +144,6 @@ def get_files(sensor:str, tool:int, col:int = None):
 
 
 # This function assumes that the files come sorted. <- solved
-# TODO: make this function more robust.
 def clean_data(files : str|list[str], features: list[str]):
     if isinstance(files, str):
         files = [files]
@@ -438,8 +437,6 @@ plt.plot(
 plt.legend()
 plt.show()
 
-# TODO: check FFT of more holes to see if pattern is preserved.
-# TODO: explore FFT of other sensores, Fy, ... , acc.
 
 # Frequency spectrum
 id_holes = np.arange(2, 151, 30)
@@ -544,7 +541,6 @@ plt.plot(
 plt.legend()
 plt.show()
 
-# TODO: Add a filter over the filter to remove oscillations.
 
 # %%
 
