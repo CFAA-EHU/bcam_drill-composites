@@ -6,24 +6,18 @@ data {
 }
 
 parameters {
-    real<lower=0> z;
-    unit_vector[K] theta;
+    vector[K] beta; // regression coefficients
     real trans;
-    // vector[K] beta; // regression coefficients
-    // real bias;
 }
 
 transformed parameters {
-    vector[K] beta = sqrt(z) * theta;
-    real bias = sqrt(z) * trans;
+    real bias = sqrt(dot_self(beta)) * trans;
 }
 
 model {
     // Priors
-    z ~ gamma(1/2., 0.5/(1^2));
+    beta ~ normal(0, 1);
     trans ~ normal(0, 1);
-    // beta ~ normal(0, 1);
-    // bias ~ normal(0, 1);
 
     // Likelihood
     y ~ bernoulli_logit(X * beta + bias);

@@ -14,7 +14,7 @@ import arviz as az
 import matplotlib
 import matplotlib.pyplot as plt
 
-import helper as helper
+import helper
 
 
 matplotlib.use("TkAgg")
@@ -32,59 +32,49 @@ _configure_cmdstan_from_env()
 
 # %%
 # ==== Load data ====
-tools = [4, 5]
+entry_material = {2: 'c', 3: 'a', 4: 'a', 5: 'c'}
+tools = np.array([2, 3, 4, 5])
 data_tools = {}
 for tool in tools:
-    data_file = helper.get_files('Kistler', tool)[:]
+    data_file = helper.get_files('Kistler', tool)
     features = ['Fz']
     data, dt = helper.clean_data(data_file, features)
-    data_tools[tool] = data[:, 0]
-del data
+    data = data[:, 0]
+    data = data - np.mean(data[..., :5000], axis=-1, keepdims=True)
+    data_tools[tool] = data
+# del data
 
 # %%
 # ==== Extract features ====
-filt_pmts = [
-    {'wp': 10, 'ws': 40, 'ftype': 'cheby1'},
-    {'wp': [35, 45], 'ws': [30, 50], 'ftype': 'ellip'},
-    {'wp': [136, 145], 'ws': [125, 149], 'ftype': 'ellip'},
-    {'wp': [155, 165], 'ws': [151, 175], 'ftype': 'ellip'},
-    {'wp': [282, 302], 'ws': [272, 312], 'ftype': 'ellip'},
-    {'wp': [590, 610], 'ws': [580, 620], 'ftype': 'ellip'},
-]
-delays = [
-    0,
-    1310 // (5*4), # 40 Hz
-    344 // (5*4), # 145 Hz
-    327 // (5*4), # 155 Hz
-    168 // (5*4), # 300 Hz
-    84 // (5*4), # 600 Hz
-]
-max_delay = max(delays)
+features_tools = helper.get_features(
+    {k: data_tools[k] for k in tools},
+    dt
+)
+X_tools, y_tools = helper.get_stable_features(
+    features_tools,
+    frac_holes=1.,
+    frac_times=0.2,
+    seed=1234,
+)
 
-ft_data_tools = {}
-for tool in tools:
-    data = data_tools[tool]
-    n_h, n_ts = data.shape
-    ft_data = np.zeros((n_h, len(filt_pmts), n_ts - max_delay), dtype=float)
-    for i, pmt in enumerate(filt_pmts):
-        system = scipy.signal.iirdesign(
-            gpass=1,
-            gstop=30,
-            analog=False,
-            output='sos',
-            fs=1/dt,
-            **pmt,
-        )
-        fdata = scipy.signal.sosfilt(
-            system, data, axis=-1)
-        if i > 0:
-            fdata = fdata[..., max_delay:] + 1j*fdata[..., max_delay-delays[i]:-delays[i]]
-        else:
-            fdata = fdata[..., max_delay:]
-        fdata = np.abs(fdata)
-        ft_data[:, i, :] = fdata
-    ft_data_tools[tool] = ft_data
-del data, fdata, ft_data
+# %%
+# === Detect change ====
+tool = 5
+fdata = features_tools[tool][:, 0, :]
+
+fig, axs = plt.subplots()
+axst = axs.twinx()
+
+h = np.array([132])
+axs.plot(fdata[h].T, label='smooth', color='b')
+axst.plot((np.diff(fdata[h], n=1, axis=-1).T/dt)**2, label='diff', color='r')
+axs.set_ylabel('smooth', color='b')
+axst.set_ylabel('diff', color='r')
+
+# Draw a horizontal line at twin y-axis at 0.5e6.
+axst.axhline(2e5, color='m', linestyle='--')
+
+plt.show()
 
 # %%
 # # Limit times for free drilling
@@ -95,60 +85,12 @@ del data, fdata, ft_data
 # pca_free = PCA().fit(X.transpose(0, 2, 1).reshape(-1, X.shape[1]))
 
 # %%
-# === Prepare data ===
-cuts_a = {
-    4: (int(19e3), int(25e3)),
-    5: (int(36e3), int(42e3)),
-}
-cuts_c = {
-    4: (int(31e3), int(37e3)),
-    5: (int(24e3), int(30e3)),
-}
-rng = np.random.default_rng(1234)
-children = rng.spawn(2)
-
-X_tools = {}
-for i, tool in enumerate(tools):
-    ft_data = ft_data_tools[tool]
-    nh, _, nt = ft_data.shape
-    idx_t = children[i].choice(nh, size=50, replace=False)
-    # Pick distinct time samples per selected tool in [n_ai, n_af).
-    ts_train = 500
-    cut = cuts_a[tool]
-    idx_m = np.vstack([
-        children[i].choice(np.arange(cut[0], cut[1]), size=ts_train, replace=False)
-        for _ in idx_t
-    ])
-    xa = np.take_along_axis(ft_data[idx_t], idx_m[:, None, :], axis=2)
-
-    # Pick distinct time samples per selected tool in [n_ci, n_cf).
-    cut = cuts_c[tool]
-    idx_m = np.vstack([
-        children[i].choice(np.arange(cut[0], cut[1]), size=ts_train, replace=False)
-        for _ in idx_t
-    ])
-    xc = np.take_along_axis(ft_data[idx_t], idx_m[:, None, :], axis=2)
-    del idx_m
-
-    # Reshape xa and xc to (n_samples, n_features)
-    n_samples = xa.shape[0] * xa.shape[2]
-    n_features = xa.shape[1]
-    xa = xa.transpose(0, 2, 1).reshape(n_samples, n_features)
-    xc = xc.transpose(0, 2, 1).reshape(n_samples, n_features)
-
-    # Merge xa and xc into a single dataset, and create labels
-    X_tools[tool] = np.vstack([xa, xc])
-    # Labels: 0 is aluminum, 1 is CPRF
-    y = np.hstack(
-        [np.zeros(xa.shape[0], dtype=int), np.ones(xc.shape[0], dtype=int)])
-
+tools_train = [2, 3, 5]
+X = np.vstack([X_tools[tool] for tool in tools_train])
+y = np.hstack([y_tools[tool] for tool in tools_train])
 sc = StandardScaler()
-X = np.vstack([X_tools[tool] for tool in tools])
-sc.fit(X)
-X_tools = {tool: sc.transform(X_tools[tool]) for tool in tools}
-del X
+X = sc.fit_transform(X)
 
-# %%
 data = {
     'N': X.shape[0],
     'K': X.shape[1],
@@ -157,8 +99,96 @@ data = {
 }
 
 fmodel = os.path.join('src', 'logit.stan')
-model = cmdstanpy.CmdStanModel(stan_file=fmodel)
-model.sample(
+stan_model = cmdstanpy.CmdStanModel(stan_file=fmodel)
+
+mode_fit = stan_model.optimize(
+    data=data,
+    jacobian=True,
+)
+fit_model = stan_model.laplace_sample(
+    data=data,
+    mode=mode_fit,
+    draws=100,
+    jacobian=True,
+)
+
+# %%
+# === Plot mode model ===
+beta = mode_fit.stan_variable('beta')
+bias = mode_fit.stan_variable('bias')
+
+X_proj = beta@X.T + bias
+sigmoid = scipy.special.expit
+fig, axs = plt.subplots(ncols=1)
+axst = axs.twinx()
+
+# Plot histogram of projections for each class
+axs.hist(X_proj[y == 0], bins=30, label='Aluminum')
+axs.hist(X_proj[y == 1], bins=30, label='CPRF')
+
+axs.legend()
+axs.set_xlabel('Projection onto SVM coefficients')
+plt.show()
+
+# %%
+# === Plot draws model ===
+draws = fit_model.draws_xr().drop_vars('trans')
+beta = draws['beta'].to_numpy()
+bias = draws['bias'].to_numpy()
+del draws
+
+test_tool = np.setdiff1d(tools, tools_train)[0]
+X_test = sc.transform(X_tools[test_tool])
+sigmoid = scipy.special.expit
+X_proj = np.mean(
+    sigmoid(X_test @ beta.T + bias[None, :]),
+    axis=1,
+)
+
+fig, axs = plt.subplots(ncols=1)
+axst = axs.twinx()
+
+# Plot histogram of projections for each class
+axs.hist(X_proj, bins=30, label='Aluminum')
+
+axs.legend()
+axs.set_xlabel('Projection onto SVM coefficients')
+plt.show()
+
+# %%
+# === Detect material online ===
+draws = fit_model.draws_xr().drop_vars('trans')
+beta = draws['beta'].to_numpy()
+bias = draws['bias'].to_numpy()
+del draws
+
+test_tool = np.setdiff1d(tools, tools_train)[0]
+fdata = features_tools[test_tool]
+
+fc = (np.diff(fdata[:, 0, :], n=1, axis=-1)/dt)**2
+delta = 1e5
+
+# Find first index where fc > delta
+id_change = np.argmax(fc > delta, axis=-1)
+delay = 1100
+X_test = np.take_along_axis(fdata, id_change[:, None, None] + delay, axis=-1)[..., 0]
+X_test = sc.transform(X_test)
+y_pred = np.mean(
+    sigmoid(X_test @ beta.T + bias[None, :]),
+    axis=1
+)
+
+fig, axs = plt.subplots(ncols=1)
+axs.hist(y_pred, bins=30, label=entry_material[test_tool])
+axs.legend()
+
+plt.show()
+
+
+
+# ==== OTHER STUFF ====
+# %%
+stan_model.sample(
     data=data,
     iter_warmup=1000,
     iter_sampling=1000,
@@ -196,8 +226,8 @@ plt.show()
 # %%
 az.plot_pair(
     idata,
-    var_names=['theta', 'trans'],
-    coords={'theta_dim_0': [0, 1, 2]},
+    var_names=['beta', 'trans'],
+    coords={'beta_dim_0': [3, 4, 5]},
     visuals={'divergence': True},
 )
 plt.show()
@@ -207,16 +237,20 @@ model = LinearSVC(
     C=1.,
     fit_intercept=True,
 )
-model.fit(X_tools[5], y)
+model.fit(X, y)
 
 # %%
 coefs = model.coef_[0]
 # Project X to coefs
-X_proj = X_tools[5] @ coefs
+X_proj = X @ coefs
 
 # Plot histogram of projections for each class
-plt.hist(X_proj[y == 0], bins=30, label='Aluminum')
-plt.hist(X_proj[y == 1], bins=30, label='CPRF')
+plt.hist(
+    X_proj[y == 0], bins=30,
+    label='Aluminum', alpha=0.5)
+plt.hist(
+    X_proj[y == 1], bins=30,
+    label='CPRF', alpha=0.5)
 plt.legend()
 plt.xlabel('Projection onto SVM coefficients')
 plt.show()
@@ -243,9 +277,9 @@ fig, axs = plt.subplots(ncols=1)
 axst = axs.twinx()
 
 tool = 5
-h = np.array([1])
+h = np.array([103])
 axs.plot(ft_data_tools[tool][h, 0].T, label='ft 0', color='b')
-axst.plot(ft_data_tools[tool][h, 3].T, label='ft 1', color='r')
+axst.plot(ft_data_tools[tool][h, 2].T, label='ft 1', color='r')
 axs.set_ylabel('ft 0', color='b')
 axst.set_ylabel('ft 1', color='r')
 # axs.legend()
@@ -254,8 +288,8 @@ plt.show()
 
 # %%
 # === Plots ====
-tool = 5
-h = np.array([10])
+tool = 2
+h = np.arange(0, 150, 30)
 # Time series
 plt.plot(
     data_tools[tool][h].T,
