@@ -1,0 +1,265 @@
+# %%
+# ==== Import packages ====
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+import scipy
+from sklearn.preprocessing import StandardScaler
+import cmdstanpy
+import matplotlib
+import matplotlib.pyplot as plt
+
+import helper
+
+
+matplotlib.use("TkAgg")
+def _configure_cmdstan_from_env() -> None:
+    """Ensure cmdstanpy can find CmdStan installed inside the active env."""
+    if os.environ.get('CMDSTAN'):
+        return
+
+    cmdstan_candidate = Path(sys.executable).resolve().parent / 'cmdstan'
+    if cmdstan_candidate.exists():
+        cmdstanpy.set_cmdstan_path(str(cmdstan_candidate))
+
+
+_configure_cmdstan_from_env()
+
+DIR = os.path.join('images', '2026-06-23_Report')
+os.makedirs(DIR, exist_ok=True)
+
+# %%
+# ==== Load data ====
+entry_material = {2: 'c', 3: 'a', 4: 'a', 5: 'c'}
+tools = np.array([2, 3, 4, 5])
+data_tools = {}
+for tool in tools:
+    data_file = helper.get_files('Kistler', tool)
+    features = ['Fz']
+    data, dt = helper.clean_data(data_file, features)
+    data = data[:, 0]
+    data = data - np.mean(data[..., :5000], axis=-1, keepdims=True)
+    data_tools[tool] = data
+del data
+
+# %%
+# ==== Extract features ====
+features_tools = helper.get_features(
+    {k: data_tools[k] for k in tools},
+    dt
+)
+X_tools, y_tools = helper.get_stable_features(
+    features_tools,
+    frac_holes=1.,
+    frac_times=0.2,
+    seed=1234,
+)
+
+# %%
+# === Plot in time =====
+fig, axs = plt.subplots(ncols=2, figsize=(9, 3.5))
+
+holes = np.arange(0, 152, 50)
+for ax, tool in zip(axs, [2, 4]):
+    ax.set_title(f'Tool {tool}')
+    ax.plot(
+        np.arange(data_tools[tool].shape[1])*dt,
+        data_tools[tool][holes].T,
+        label=holes)
+    ax.set_xlabel('Time (s)')
+    ax.set_ylabel('Fz')
+    ax.legend(loc='upper right', title='Hole')
+
+axs[0].set_xlim(1.5, 6.)
+axs[1].set_xlim(.5, 5)
+
+fname = os.path.join(DIR, f'Fz_Time.png')
+# fig.savefig(
+#     fname, dpi=300, bbox_inches='tight', format='png',
+# )
+plt.show()
+
+# %%
+# ==== Plot in frequency ====
+tool = 4
+holes = np.arange(0, 152, 50)
+fig, axs = plt.subplots(
+    nrows=2, sharex=True, sharey=True, figsize=(10, 5))
+fig.suptitle(f'Tool {tool}')
+
+ni, nf = helper.cuts_[(tool, 'a')]
+axs[0].set_title('Aluminum')
+freqs = np.fft.rfftfreq(nf-ni, dt)
+axs[0].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data_tools[tool][holes, ni:nf], axis=1)).T,
+    label=holes,
+)
+
+axs[1].set_title('CPRF')
+ni, nf = helper.cuts_[(tool, 'c')]
+freqs = np.fft.rfftfreq(nf-ni, dt)
+axs[1].plot(
+    freqs/1000,
+    np.abs(np.fft.rfft(data_tools[tool][holes, ni:nf], axis=1)).T,
+    label=holes,
+)
+axs[1].set_xlabel('Frequency (kHz)')
+axs[0].legend()
+axs[1].legend()
+axs[1].set_xlim(0, 0.8)
+axs[0].set_ylim(0, 125e3)
+
+fname = os.path.join(DIR, f'Fz_Frequency.png')
+# fig.savefig(
+#     fname, dpi=300, bbox_inches='tight', format='png',
+# )
+plt.show()
+
+# %%
+# === Plot features in time ===
+tool = 4
+h = 103
+labels = [
+    '0.04 kHz', '0.15- kHz', '0.15+ kHz', '0.3 kHz', '0.6 kHz'
+]
+
+fig, axs = plt.subplots(
+    ncols=3, sharex=True, figsize=(10, 5))
+
+for i, ax in enumerate(axs):
+    label = labels[i]
+    axst = ax.twinx()
+    ax.set_title('Peak ' + label)
+    ax.plot(
+        np.arange(data_tools[tool].shape[1])*dt,
+        X_tools[tool][h, i+1].T, label=label, color='r')
+    axst.plot(
+        np.arange(data_tools[tool].shape[1])*dt,
+        X_tools[tool][h, 0].T, label='low-pass', color='b')
+    ax.set_ylabel(label, color='r')
+    axst.set_ylabel('low-pass', color='b')
+axs.set_xlim(0, None)
+
+
+fig, axs = plt.subplots(
+    ncols=2, sharex=True, figsize=(10, 5))
+
+for i, ax in enumerate(axs):
+    label = labels[3+i]
+    axst = ax.twinx()
+    ax.set_title('Peak ' + label)
+    ax.plot(
+        np.arange(data_tools[tool].shape[1])*dt,
+        X_tools[tool][h, i+4].T, label=label, color='r')
+    axst.plot(
+        np.arange(data_tools[tool].shape[1])*dt,
+        X_tools[tool][h, 0].T, label='low-pass', color='b')
+    ax.set_ylabel(label, color='r')
+    axst.set_ylabel('low-pass', color='b')
+
+plt.show()
+
+# %%
+tools_train = [2, 3, 5]
+X = np.vstack([X_tools[tool] for tool in tools_train])
+y = np.hstack([y_tools[tool] for tool in tools_train])
+sc = StandardScaler()
+X = sc.fit_transform(X)
+
+data = {
+    'N': X.shape[0],
+    'K': X.shape[1],
+    'X': X,
+    'y': y,
+}
+
+fmodel = os.path.join('src', 'logit.stan')
+stan_model = cmdstanpy.CmdStanModel(stan_file=fmodel)
+
+mode_fit = stan_model.optimize(
+    data=data,
+    jacobian=True,
+)
+fit_model = stan_model.laplace_sample(
+    data=data,
+    mode=mode_fit,
+    draws=100,
+    jacobian=True,
+)
+
+# %%
+# === Plot posterior mode (training set) ===
+beta = mode_fit.stan_variable('beta')
+bias = mode_fit.stan_variable('bias')
+
+X_proj = beta@X.T + bias
+sigmoid = scipy.special.expit
+fig, axs = plt.subplots(ncols=1)
+axst = axs.twinx()
+
+# Plot histogram of projections for each class
+axs.hist(X_proj[y == 0], bins=30, label='Aluminum')
+axs.hist(X_proj[y == 1], bins=30, label='CPRF')
+
+axs.legend()
+axs.set_xlabel('Projection onto SVM coefficients')
+plt.show()
+
+# %%
+# === Plot test of model ===
+draws = fit_model.draws_xr().drop_vars('trans')
+beta = draws['beta'].to_numpy()
+bias = draws['bias'].to_numpy()
+del draws
+
+test_tool = np.setdiff1d(tools, tools_train)[0]
+X_test = sc.transform(X_tools[test_tool])
+sigmoid = scipy.special.expit
+X_proj = np.mean(
+    sigmoid(X_test @ beta.T + bias[None, :]),
+    axis=1,
+)
+
+fig, axs = plt.subplots(ncols=1)
+axst = axs.twinx()
+
+# Plot histogram of projections for each class
+axs.hist(X_proj, bins=30, label='Aluminum')
+
+axs.legend()
+axs.set_xlabel('Projection onto SVM coefficients')
+plt.show()
+
+# %%
+# === Detect material online ===
+draws = fit_model.draws_xr().drop_vars('trans')
+beta = draws['beta'].to_numpy()
+bias = draws['bias'].to_numpy()
+del draws
+
+test_tool = np.setdiff1d(tools, tools_train)[0]
+fdata = features_tools[test_tool]
+
+fc = (np.diff(fdata[:, 0, :], n=1, axis=-1)/dt)**2
+delta = 1e5
+
+# Find first index where fc > delta
+id_change = np.argmax(fc > delta, axis=-1)
+delay = 1100
+X_test = np.take_along_axis(fdata, id_change[:, None, None] + delay, axis=-1)[..., 0]
+X_test = sc.transform(X_test)
+y_pred = np.mean(
+    sigmoid(X_test @ beta.T + bias[None, :]),
+    axis=1
+)
+
+fig, axs = plt.subplots(ncols=1)
+axs.hist(y_pred, bins=30, label=entry_material[test_tool])
+axs.legend()
+
+plt.show()
+
+# %%

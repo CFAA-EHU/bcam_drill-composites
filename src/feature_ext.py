@@ -36,7 +36,7 @@ entry_material = {2: 'c', 3: 'a', 4: 'a', 5: 'c'}
 tools = np.array([2, 3, 4, 5])
 data_tools = {}
 for tool in tools:
-    data_file = helper.get_files('Kistler', tool)
+    data_file = helper.get_files('Kistler', tool)[0]
     features = ['Fz']
     data, dt = helper.clean_data(data_file, features)
     data = data[:, 0]
@@ -304,7 +304,7 @@ tool = 5
 id_holes = np.array([1])
 fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True)
 
-ni, nf = cuts_a[tool]
+ni, nf = helper.cuts_[(tool, 'a')]
 axs[0].set_title('Aluminum')
 freqs = np.fft.rfftfreq(nf-ni, dt)
 axs[0].plot(
@@ -315,7 +315,7 @@ axs[0].plot(
 )
 
 axs[1].set_title('CPRF')
-ni, nf = cuts_c[tool]
+ni, nf = helper.cuts_[(tool, 'c')]
 freqs = np.fft.rfftfreq(nf-ni, dt)
 axs[1].plot(
     freqs/1000,
