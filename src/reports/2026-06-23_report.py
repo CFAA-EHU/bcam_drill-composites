@@ -345,3 +345,97 @@ fname = os.path.join(DIR, f'Test_model.png')
 plt.show()
 
 # %%
+import pandas as pd
+from sklearn.cross_decomposition import PLSRegression
+
+# PLS Exploration
+
+X = np.vstack(list(X_tools.values()))
+y = np.hstack(list(y_tools.values())).astype(float)
+y2 = pd.get_dummies(y, drop_first=False)
+y2 = y2.astype(int)
+
+
+scaler = StandardScaler()
+X_scal = scaler.fit_transform(X)
+pls = PLSRegression(n_components=6)
+pls.fit(X_scal, y2)
+
+# Scores y loadings
+T = pls.x_scores_[:, :2]      # Scores
+P = pls.x_loadings_[:, :2]    # loadings X
+Q = pls.y_loadings_[:, :2]    # loadings Y
+
+# Scaling
+scale_factor = np.max(np.abs(T)) / np.max(np.abs(P))
+P_scaled = P * scale_factor
+Q_scaled = Q * scale_factor
+
+fig, ax = plt.subplots(figsize=(10, 8))
+
+
+# Classes
+for cls in np.unique(y):
+    mask = (y == cls)
+    ax.scatter(
+        T[mask, 0], T[mask, 1],
+        alpha=0.1, s=30,
+        label=f"material={cls}"
+    )
+
+x_vars_ = ['feat_1', 'feat_2', 'feat_3', 'feat_4', 'feat_5', 'feat_6']
+
+# X variables
+for i,var in enumerate(x_vars_):
+    ax.arrow(
+        0, 0,
+        P_scaled[i, 0], P_scaled[i, 1],
+        color="red",
+        alpha=0.8,
+        head_width=0.08,
+        length_includes_head=True
+    )
+    ax.text(
+        P_scaled[i, 0] * 1.08,
+        P_scaled[i, 1] * 1.08,
+        var,
+        color="red",
+        fontsize=10
+    )
+
+# Y variables 
+y_labels = ['Aluminum', 'CPRF']   
+
+for j, lab in enumerate(y_labels):
+    ax.arrow(
+        0, 0,
+        Q_scaled[j, 0], Q_scaled[j, 1],
+        color="blue",
+        alpha=0.9,
+        linewidth=2,
+        head_width=0.10,
+        length_includes_head=True
+    )
+    ax.text(
+        Q_scaled[j, 0] * 1.08,
+        Q_scaled[j, 1] * 1.08,
+        str(lab),
+        color="blue",
+        fontsize=12
+    )
+
+
+ax.axhline(0, color="black", linewidth=0.6)
+ax.axvline(0, color="black", linewidth=0.6)
+ax.set_xlabel("Component 1")
+ax.set_ylabel("Component 2")
+ax.set_title("PLS Biplot")
+ax.grid(alpha=0.3)
+
+fig.subplots_adjust(wspace=0.2, hspace=0.3)
+
+fname = os.path.join(DIR, f'PLS_Exploration.png')
+fig.savefig(
+    fname, dpi=300, bbox_inches='tight', format='png',
+)
+plt.show()
