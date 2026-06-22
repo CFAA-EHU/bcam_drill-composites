@@ -44,7 +44,6 @@ for tool in tools:
     data_tools[tool] = data
 del data
 
-# %%
 # ==== Extract features ====
 features_tools = helper.get_features(
     {k: data_tools[k] for k in tools},
@@ -120,49 +119,71 @@ plt.show()
 
 # %%
 # === Plot features in time ===
-tool = 4
+tool = 5
 h = 103
 labels = [
     '0.04 kHz', '0.15- kHz', '0.15+ kHz', '0.3 kHz', '0.6 kHz'
 ]
 
 fig, axs = plt.subplots(
-    ncols=3, sharex=True, figsize=(10, 5))
+    ncols=3, sharex=True, figsize=(12, 3))
 
+nt = features_tools[tool].shape[2]
 for i, ax in enumerate(axs):
     label = labels[i]
     axst = ax.twinx()
     ax.set_title('Peak ' + label)
     ax.plot(
-        np.arange(data_tools[tool].shape[1])*dt,
-        X_tools[tool][h, i+1].T, label=label, color='r')
+        np.arange(nt)*dt,
+        features_tools[tool][h, i+1], label=label, color='r')
     axst.plot(
-        np.arange(data_tools[tool].shape[1])*dt,
-        X_tools[tool][h, 0].T, label='low-pass', color='b')
+        np.arange(nt)*dt,
+        features_tools[tool][h, 0], label='low-pass', color='b')
     ax.set_ylabel(label, color='r')
-    axst.set_ylabel('low-pass', color='b')
-axs.set_xlim(0, None)
+    ax.set_xlabel('Time (s)')
+    if i == 2:
+        axst.set_ylabel('low-pass', color='b')
+    else:
+        axst.set_yticks([])
+axs[0].set_xlim(1.5, 6.)
+# Increase horizontal space between subplots
+fig.subplots_adjust(wspace=0.3)
 
+fname = os.path.join(DIR, f'Features_time_low.png')
+# fig.savefig(
+#     fname, dpi=300, bbox_inches='tight', format='png',
+# )
 
 fig, axs = plt.subplots(
-    ncols=2, sharex=True, figsize=(10, 5))
+    ncols=2, sharex=True, figsize=(8, 3))
 
 for i, ax in enumerate(axs):
     label = labels[3+i]
     axst = ax.twinx()
     ax.set_title('Peak ' + label)
     ax.plot(
-        np.arange(data_tools[tool].shape[1])*dt,
-        X_tools[tool][h, i+4].T, label=label, color='r')
+        np.arange(nt)*dt,
+        features_tools[tool][h, i+4], label=label, color='r')
     axst.plot(
-        np.arange(data_tools[tool].shape[1])*dt,
-        X_tools[tool][h, 0].T, label='low-pass', color='b')
+        np.arange(nt)*dt,
+        features_tools[tool][h, 0], label='low-pass', color='b')
     ax.set_ylabel(label, color='r')
-    axst.set_ylabel('low-pass', color='b')
+    ax.set_xlabel('Time (s)')
+    if i == 1:
+        axst.set_ylabel('low-pass', color='b')
+    else:
+        axst.set_yticks([])
+axs[0].set_xlim(1.5, 6.)
+fig.subplots_adjust(wspace=0.3)
 
+fname = os.path.join(DIR, f'Features_time_high.png')
+# fig.savefig(
+#     fname, dpi=300, bbox_inches='tight', format='png',
+# )
 plt.show()
 
 # %%
+# === Fit model: logistic regression ===
 tools_train = [2, 3, 5]
 X = np.vstack([X_tools[tool] for tool in tools_train])
 y = np.hstack([y_tools[tool] for tool in tools_train])
@@ -198,14 +219,19 @@ bias = mode_fit.stan_variable('bias')
 X_proj = beta@X.T + bias
 sigmoid = scipy.special.expit
 fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
 
 # Plot histogram of projections for each class
-axs.hist(X_proj[y == 0], bins=30, label='Aluminum')
-axs.hist(X_proj[y == 1], bins=30, label='CPRF')
-
+axs.hist(X_proj[y == 0], bins=40, label='Aluminium')
+axs.hist(X_proj[y == 1], bins=40, label='CPRF')
 axs.legend()
 axs.set_xlabel('Projection onto SVM coefficients')
+
+print('Coefficients:', beta/np.linalg.norm(beta))
+
+fname = os.path.join(DIR, f'Training_mode.png')
+# fig.savefig(
+#     fname, dpi=300, bbox_inches='tight', format='png',
+# )
 plt.show()
 
 # %%
@@ -216,6 +242,10 @@ bias = draws['bias'].to_numpy()
 del draws
 
 test_tool = np.setdiff1d(tools, tools_train)[0]
+fig, axs = plt.subplots(ncols=2, nrows=2, figsize=(10, 8))
+
+# Plot probability at stable zone
+# -------------------------------
 X_test = sc.transform(X_tools[test_tool])
 sigmoid = scipy.special.expit
 X_proj = np.mean(
@@ -223,32 +253,26 @@ X_proj = np.mean(
     axis=1,
 )
 
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
+material = entry_material[test_tool]
 
+axs[0, 0].set_title('Stable zone - ' + material)
 # Plot histogram of projections for each class
-axs.hist(X_proj, bins=30, label='Aluminum')
+axs[0, 0].hist(X_proj, bins=40, label=material)
+# Plot y-axis in log scale
+axs[0, 0].set_yscale('log')
+axs[0, 0].legend()
+axs[0, 0].set_xlabel('Probability of CPRF')
 
-axs.legend()
-axs.set_xlabel('Projection onto SVM coefficients')
-plt.show()
 
-# %%
-# === Detect material online ===
-draws = fit_model.draws_xr().drop_vars('trans')
-beta = draws['beta'].to_numpy()
-bias = draws['bias'].to_numpy()
-del draws
-
-test_tool = np.setdiff1d(tools, tools_train)[0]
+# Plot probability at transition
+# ------------------------------
 fdata = features_tools[test_tool]
-
 fc = (np.diff(fdata[:, 0, :], n=1, axis=-1)/dt)**2
 delta = 1e5
 
 # Find first index where fc > delta
 id_change = np.argmax(fc > delta, axis=-1)
-delay = 1100
+delay = 1000
 X_test = np.take_along_axis(fdata, id_change[:, None, None] + delay, axis=-1)[..., 0]
 X_test = sc.transform(X_test)
 y_pred = np.mean(
@@ -256,10 +280,68 @@ y_pred = np.mean(
     axis=1
 )
 
-fig, axs = plt.subplots(ncols=1)
-axs.hist(y_pred, bins=30, label=entry_material[test_tool])
-axs.legend()
+axs[1, 0].set_title('100 ms into the transition - ' + material)
+axs[1, 0].hist(y_pred, bins=40)
+axs[1, 0].set_xlabel('Probability of CPRF')
 
+
+# Plot probability in time
+# ------------------------
+hole = 83
+fdata = features_tools[test_tool][hole]
+nf, nt = fdata.shape
+fdata = sc.transform(fdata.T)
+y_pred = np.mean(
+    sigmoid(fdata @ beta.T + bias[None, :]),
+    axis=1
+)
+axt = axs[0, 1].twinx()
+
+axs[0, 1].set_title(f'Probability in time: hole {hole}')
+axs[0, 1].plot(
+    np.arange(nt)*dt,
+    y_pred,
+)
+axt.plot(
+    np.arange(nt)*dt,
+    features_tools[test_tool][hole, 0],
+    color='k',
+    alpha=0.5,
+)
+axs[0, 1].set_ylabel('Probability of CPRF')
+axs[0, 1].set_xlabel('Time (s)')
+axt.set_yticks([])
+
+# Zoom in on transition
+# ---------------------
+axt = axs[1, 1].twinx()
+
+axs[1, 1].set_title(f'Zoom to transition: hole {hole}')
+axs[1, 1].plot(
+    np.arange(nt)*dt,
+    y_pred,
+)
+axt.plot(
+    np.arange(nt)*dt,
+    features_tools[test_tool][hole, 0],
+    color='k',
+    alpha=0.5,
+)
+axs[1, 1].set_xlabel('Time (s)')
+axs[1, 1].set_ylabel('Probability of CPRF')
+axs[1, 1].set_xlim(1.35, 1.75)
+# Draw vertical lines at transition and detection
+axs[1, 1].axvline(id_change[hole]*dt, color='r', linestyle='--')
+axs[1, 1].axvline((id_change[hole]+1000)*dt, color='m', linestyle='--')
+axt.set_yticks([])
+
+# Increase space between subplots
+fig.subplots_adjust(wspace=0.2, hspace=0.3)
+
+fname = os.path.join(DIR, f'Test_model.png')
+# fig.savefig(
+#     fname, dpi=300, bbox_inches='tight', format='png',
+# )
 plt.show()
 
 # %%
