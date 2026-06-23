@@ -8,6 +8,7 @@ import numpy as np
 import scipy
 from sklearn.preprocessing import StandardScaler
 import cmdstanpy
+
 import matplotlib
 import matplotlib.pyplot as plt
 
@@ -52,7 +53,7 @@ features_tools = helper.get_features(
 X_tools, y_tools = helper.get_stable_features(
     features_tools,
     frac_holes=1.,
-    frac_times=0.2,
+    frac_times=0.01,
     seed=1234,
 )
 
@@ -383,7 +384,7 @@ for cls in np.unique(y):
         label=f"material={cls}"
     )
 
-x_vars_ = ['feat_1', 'feat_2', 'feat_3', 'feat_4', 'feat_5', 'feat_6']
+x_vars_ = ['feat_0', 'feat_1', 'feat_2', 'feat_3', 'feat_4', 'feat_5']
 
 # X variables
 for i,var in enumerate(x_vars_):
@@ -439,3 +440,132 @@ fig.savefig(
     fname, dpi=300, bbox_inches='tight', format='png',
 )
 plt.show()
+
+#%%
+# Train 100 models
+
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import roc_auc_score, accuracy_score, f1_score, recall_score
+
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.svm import SVC
+from sklearn.cross_decomposition import PLSRegression
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.linear_model import LogisticRegression
+
+
+N_ITER = 100
+TEST_SIZE = 0.2
+
+results = []
+
+X = np.vstack(list(X_tools.values()))
+y = np.hstack(list(y_tools.values())).astype(float)
+
+# Loop for train models and get metrics
+for i in range(N_ITER):
+    rng = np.random.default_rng(seed = i)
+    idx_ = rng.choice(X.shape[0], size = 10000, replace = False)
+
+    # Split
+    X_train, X_test, y_train, y_test = train_test_split(
+        X[idx_], y[idx_],
+        test_size=TEST_SIZE,
+        random_state=i
+    )
+
+    scaler = StandardScaler()
+
+    X_train_s = scaler.fit_transform(X_train)
+    X_test_s = scaler.transform(X_test)
+
+    
+    # Models
+    models = {}
+
+    # Gradient Boosting 
+    gb = GradientBoostingClassifier(
+        n_estimators=200,
+        learning_rate=0.05,
+        max_depth=3,
+        random_state=i
+    )
+    gb.fit(X_train_s, y_train)
+    models["GB"] = gb.predict_proba(X_test_s)[:, 1]
+
+    # Random Forest 
+    rf = RandomForestClassifier(
+        n_estimators=300,
+        max_depth=None,
+        n_jobs=-1,
+        random_state=i
+    )
+    rf.fit(X_train_s, y_train)
+    models["RF"] = rf.predict_proba(X_test_s)[:, 1]
+
+    # SVM lineal 
+    svm = SVC(
+        kernel="linear",
+        probability=True,
+        random_state=i
+    )
+    svm.fit(X_train_s, y_train)
+    models["SVM"] = svm.predict_proba(X_test_s)[:, 1]
+
+    # LDA 
+    lda = LinearDiscriminantAnalysis()
+    lda.fit(X_train_s, y_train)
+    models["LDA"] = lda.predict_proba(X_test_s)[:, 1]
+
+    # PLS-DA 
+    pls = PLSRegression(n_components=6)
+    pls.fit(X_train_s, y_train)
+    y_prob_pls = pls.predict(X_test_s).ravel()
+
+    models["PLS"] = y_prob_pls
+
+    # Logistic Regression
+    logreg = LogisticRegression(
+        penalty="l2",
+        solver="lbfgs",
+        max_iter=1000,
+        random_state=i
+    )
+    logreg.fit(X_train_s, y_train)
+    models["LOGREG"] = logreg.predict_proba(X_test_s)[:, 1]
+
+    # Metrics
+    for name, y_prob in models.items():
+
+        y_pred = (y_prob > 0.5).astype(int)
+
+        results.append({
+            "iter": i,
+            "model": name,
+            "auc": roc_auc_score(y_test, y_prob, average= 'weighted'),
+            "acc": accuracy_score(y_test, y_pred),
+            "recall": recall_score(y_test, y_pred),
+            "f1": f1_score(y_test, y_pred)
+        })
+
+#%%
+# Generate data frame for ploting 
+import pandas as pd
+from statsmodels.stats.multicomp import pairwise_tukeyhsd
+
+df_metrics = pd.DataFrame(results, columns=["iter","model","auc","acc","f1", "recall"])
+
+tukey = pairwise_tukeyhsd(
+    endog=df_metrics["f1"],      
+    groups=df_metrics["model"],   
+    alpha=0.05
+)
+
+
+tukey.plot_simultaneous(figsize=(10,8), xlabel= 'F1-Score')
+#fname = os.path.join(DIR, f'Tukey_Comparison.png')
+#plt.savefig(fname, dpi=300, bbox_inches="tight")
+#plt.close()
+
+
