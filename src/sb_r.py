@@ -8,6 +8,7 @@ import pywt
 import helper as helpers
 import numpy as np
 import pandas as pd
+
 import matplotlib.pyplot as plt
 
 
@@ -43,7 +44,8 @@ plt.show()
 
 #%%
 w = pywt.Wavelet('db2')
-hole = 11
+
+hole = 18
 
 fz = data_[hole, 0 , : ]
 t = np.arange(data_.shape[2]) * dt
@@ -124,7 +126,7 @@ t = np.arange(data_.shape[2]) * dt
 w = pywt.Wavelet('db2')
 level = 9
 fz = data_[1]
-hole = 3
+hole = 10
 
 edge_times = find_edges(
     data_,
@@ -330,101 +332,343 @@ delays = [
 max_delay = max(delays)
 
 df_filtered = filtered_df(df = df, dt = dt, filt_pmts = filt_pmts, delays = delays)
-df_filtered = df_filtered.drop(columns= 't')
+
+
 
 #%%
+# Prepare data for training models
+
+def reduce_df(data, n_points=5):
+    rows_out = []
+
+    feature_cols = [f"filt_{i}" for i in range(1, 7)]
+
+    for (tool_id, hole), g in data.groupby(["tool_id", "hole", "material"]):
+        g = g.sort_values("t").reset_index(drop=True)
+
+        n = len(g)
+        if n == 0:
+            continue
+
+        # get index for get sample
+        idx = np.linspace(0, n - 1, n_points, dtype=int)
+
+        # 
+        idx = np.unique(idx)
+
+        sampled = g.iloc[idx].copy()
+        sampled["sample_pos"] = np.arange(len(sampled))
+        sampled["group_id"] = f"tool{tool_id}_hole{hole}"
+
+        rows_out.append(sampled[[
+            "tool_id", "hole", "material", "sample_pos", "t", *feature_cols, "group_id"
+        ]])
+
+    if not rows_out:
+        return pd.DataFrame(columns=[
+            "tool_id", "hole", "material", "sample_pos", "t",
+            "filt_1", "filt_2", "filt_3", "filt_4", "filt_5", "filt_6",
+            "group_id"
+        ])
+
+    df_model = pd.concat(rows_out, ignore_index=True)
+    return df_model
+
+df_model = reduce_df(data = df_filtered, n_points= 5)
+
+df_model.drop(columns= ['sample_pos', 't', 'hole'])
+
+#%%
+
+import numpy as np
+import pandas as pd
+
 from sklearn.model_selection import train_test_split
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import roc_auc_score, roc_curve, classification_report
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import roc_auc_score, accuracy_score, f1_score
+
+from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
+from sklearn.svm import SVC
+from sklearn.cross_decomposition import PLSRegression
+from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.linear_model import LogisticRegression
+
+feature_cols = [
+    "filt_1", "filt_2", "filt_3",
+    "filt_4", "filt_5", "filt_6",
+    "tool_id"
+]
+
+X = df_model[feature_cols].copy()
+y = df_model["material"].copy()
+
+
+X = pd.get_dummies(X, columns=["tool_id"], drop_first=False)
+
+cont_cols = ["filt_1", "filt_2", "filt_3", "filt_4", "filt_5", "filt_6"]
+dummy_cols = [c for c in X.columns if c.startswith("tool_id_")]
+
+
+X = X.astype(float)
+y = y.astype(int)
+y2 = pd.get_dummies(y, drop_first=False)
+y2 = y2.astype(int)
+
+
+scaler = StandardScaler()
+X_scal = scaler.fit_transform(X[cont_cols])
+
+
+pls = PLSRegression(n_components=6)
+pls.fit(X_scal, y2)
+
+
+#%%
+
+import numpy as np
 import matplotlib.pyplot as plt
+
+import numpy as np
+import matplotlib.pyplot as plt
+
+# Scores y loadings
+T = pls.x_scores_[:, :2]      # scores observaciones
+P = pls.x_loadings_[:, :2]    # loadings X
+Q = pls.y_loadings_[:, :2]    # loadings Y
+
+# Escalado visual
+scale_factor = np.max(np.abs(T)) / np.max(np.abs(P))
+P_scaled = P * scale_factor
+Q_scaled = Q * scale_factor
+
+fig, ax = plt.subplots(figsize=(12, 6))
+
+# -----------------------
+# puntos por clase
+# -----------------------
+for cls in np.unique(y):
+    mask = (y == cls)
+    ax.scatter(
+        T[mask, 0], T[mask, 1],
+        alpha=0.5, s=30,
+        label=f"material={cls}"
+    )
+
+# -----------------------
+# flechas de X
+# -----------------------
+for i, var in enumerate(cont_cols):
+    ax.arrow(
+        0, 0,
+        P_scaled[i, 0], P_scaled[i, 1],
+        color="red",
+        alpha=0.8,
+        head_width=0.08,
+        length_includes_head=True
+    )
+    ax.text(
+        P_scaled[i, 0] * 1.08,
+        P_scaled[i, 1] * 1.08,
+        var,
+        color="red",
+        fontsize=10
+    )
+
+# -----------------------
+# flechas de Y (dos respuestas)
+# -----------------------
+y_labels = ['Aluminum', 'CPRF']   # por ejemplo [0, 1] o ['y1', 'y2']
+
+for j, lab in enumerate(y_labels):
+    ax.arrow(
+        0, 0,
+        Q_scaled[j, 0], Q_scaled[j, 1],
+        color="blue",
+        alpha=0.9,
+        linewidth=2,
+        head_width=0.10,
+        length_includes_head=True
+    )
+    ax.text(
+        Q_scaled[j, 0] * 1.08,
+        Q_scaled[j, 1] * 1.08,
+        str(lab),
+        color="blue",
+        fontsize=12
+    )
+
+# estética
+ax.axhline(0, color="black", linewidth=0.6)
+ax.axvline(0, color="black", linewidth=0.6)
+ax.set_xlabel("Component 1")
+ax.set_ylabel("Component 2")
+ax.set_title("PLS Biplot")
+ax.legend()
+ax.grid(alpha=0.3)
+
+plt.tight_layout()
+plt.show()
+
+
+
+#%%
+
+# Train 500 models
+
+N_ITER = 500
+TEST_SIZE = 0.2
+
+results = []
+
+for i in range(N_ITER):
+
+    # Split
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y,
+        test_size=TEST_SIZE,
+        stratify=y,
+        random_state=i
+    )
+
+    scaler = StandardScaler()
+
+    X_train_s = X_train.copy()
+    X_test_s = X_test.copy()
+
+    X_train_s.loc[:, cont_cols] = scaler.fit_transform(X_train[cont_cols])
+    X_test_s.loc[:, cont_cols] = scaler.transform(X_test[cont_cols])
+
+    
+    # Modelos
+    models = {}
+
+    # Gradient Boosting 
+    gb = GradientBoostingClassifier(
+        n_estimators=200,
+        learning_rate=0.05,
+        max_depth=3,
+        random_state=i
+    )
+    gb.fit(X_train, y_train)
+    models["GB"] = gb.predict_proba(X_test)[:, 1]
+
+    # Random Forest 
+    rf = RandomForestClassifier(
+        n_estimators=300,
+        max_depth=None,
+        n_jobs=-1,
+        random_state=i
+    )
+    rf.fit(X_train, y_train)
+    models["RF"] = rf.predict_proba(X_test)[:, 1]
+
+    # SVM lineal 
+    svm = SVC(
+        kernel="linear",
+        probability=True,
+        random_state=i
+    )
+    svm.fit(X_train_s, y_train)
+    models["SVM"] = svm.predict_proba(X_test_s)[:, 1]
+
+    # LDA 
+    lda = LinearDiscriminantAnalysis()
+    lda.fit(X_train_s, y_train)
+    models["LDA"] = lda.predict_proba(X_test_s)[:, 1]
+
+    # PLS-DA 
+    pls = PLSRegression(n_components=6)
+    pls.fit(X_train_s, y_train)
+    y_prob_pls = pls.predict(X_test_s).ravel()
+
+    # opcional: recortar a [0, 1] para interpretarlo como score/prob aproximada
+    y_prob_pls = np.clip(y_prob_pls, 0, 1)
+    models["PLS"] = y_prob_pls
+
+    # Logistic Regression
+    logreg = LogisticRegression(
+        penalty="l2",
+        solver="lbfgs",
+        max_iter=1000,
+        random_state=i
+    )
+    logreg.fit(X_train_s, y_train)
+    models["LOGREG"] = logreg.predict_proba(X_test_s)[:, 1]
+
+    # Métricas
+    for name, y_prob in models.items():
+
+        y_pred = (y_prob > 0.5).astype(int)
+
+        results.append({
+            "iter": i,
+            "model": name,
+            "auc": roc_auc_score(y_test, y_prob),
+            "acc": accuracy_score(y_test, y_pred),
+            "f1": f1_score(y_test, y_pred)
+        })
+
+#%%
+# Results
+df_results = pd.DataFrame(results)
+
+summary = df_results.groupby("model").agg(
+    auc_mean=("auc", "mean"),
+    auc_std=("auc", "std"),
+    auc_q025=("auc", lambda x: x.quantile(0.025)),
+    auc_q975=("auc", lambda x: x.quantile(0.975)),
+    acc_mean=("acc", "mean"),
+    acc_std=("acc", "std"),
+    acc_q025 =('acc', lambda x: x.quantile(0.025)),
+    acc_q095=('acc', lambda x: x.quantile(0.975)),
+    f1_mean=("f1", "mean"),
+    f1_std=("f1", "std"),
+    f1_q025 =("f1", lambda x: x.quantile(0.025)),
+    f1_q975 =("f1", lambda x: x.quantile(0.975))
+).reset_index()
+
+summary = summary.sort_values("auc_mean", ascending=False)
+
+print(summary)
+
+
+
+#%%
+# Exploration using a GLM 
 import pandas as pd
 import numpy as np
+import statsmodels.api as sm
+import statsmodels.formula.api as smf
+from sklearn.preprocessing import StandardScaler
 
-# -----------------------------
-# 1) Variables predictoras y target
-# -----------------------------
-feature_cols = [f"filt_{i}" for i in range(1, 7)]
+#data
+df_glm = df_model.copy()
 
-X = df_filtered[feature_cols].copy()
-y = df_filtered["material"].astype(int).copy()
+# Asegurar tipos
+df_glm["material"] = df_glm["material"].astype(int)
+df_glm["tool_id"] = df_glm["tool_id"].astype("category")
+df_glm["group_id"] = df_glm["group_id"].astype(str)
 
-# opcional: eliminar filas con NaN
-mask = X.notna().all(axis=1) & y.notna()
-X = X.loc[mask]
-y = y.loc[mask]
+# Numeric
+cont_cols = ["filt_1", "filt_2", "filt_3", "filt_4", "filt_5", "filt_6"]
 
-# -----------------------------
-# 2) Split train/test simple
-# -----------------------------
-X_train, X_test, y_train, y_test = train_test_split(
-    X,
-    y,
-    test_size=0.30,
-    random_state=42,
-    stratify=y
-)
+# Scaling
+scaler = StandardScaler()
+df_glm[[f"z_{c}" for c in cont_cols]] = scaler.fit_transform(df_glm[cont_cols])
 
-print("Train shape:", X_train.shape)
-print("Test shape :", X_test.shape)
-print("Proporción clase 1 train:", y_train.mean())
-print("Proporción clase 1 test :", y_test.mean())
 
-# -----------------------------
-# 3) Entrenar Random Forest
-# -----------------------------
-rf = RandomForestClassifier(
-    n_estimators=300,
-    random_state=42,
-    n_jobs=-1,
-    class_weight="balanced"
-)
+formula = "material ~ z_filt_1 + z_filt_2 + z_filt_3 + z_filt_4 + z_filt_5 + z_filt_6 + C(tool_id)"
 
-rf.fit(X_train, y_train)
 
-# -----------------------------
-# 4) Predicciones
-# -----------------------------
-y_score = rf.predict_proba(X_test)[:, 1]
-y_pred = rf.predict(X_test)
+res_naive = smf.glm(
+    formula=formula,
+    data=df_glm,
+    family=sm.families.Binomial()
+).fit()
 
-# -----------------------------
-# 5) AUC
-# -----------------------------
-auc = roc_auc_score(y_test, y_score)
-print(f"\nAUC test: {auc:.4f}")
+print(res_naive.summary())
+print("Converged:", res_naive.converged)
+print(res_naive.bse)
 
-print("\nReporte de clasificación:\n")
-print(classification_report(y_test, y_pred, digits=4))
 
-# -----------------------------
-# 6) Curva ROC
-# -----------------------------
-fpr, tpr, thresholds = roc_curve(y_test, y_score)
-
-plt.figure(figsize=(6, 5))
-plt.plot(fpr, tpr, label=f"Random Forest (AUC = {auc:.3f})")
-plt.plot([0, 1], [0, 1], "--", color="gray")
-plt.xlabel("Tasa de falsos positivos")
-plt.ylabel("Tasa de verdaderos positivos")
-plt.title("Curva ROC - Random Forest")
-plt.legend()
-plt.tight_layout()
-plt.show()
-
-# -----------------------------
-# 7) Importancia de variables
-# -----------------------------
-importances = pd.Series(
-    rf.feature_importances_,
-    index=feature_cols
-).sort_values(ascending=False)
-
-print("\nImportancia de variables:\n")
-print(importances)
-
-plt.figure(figsize=(6, 4))
-importances.sort_values().plot(kind="barh")
-plt.xlabel("Importancia")
-plt.title("Importancia de variables - Random Forest")
-plt.tight_layout()
-plt.show()
+print(res_naive.summary())

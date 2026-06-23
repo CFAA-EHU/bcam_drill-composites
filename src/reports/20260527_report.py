@@ -79,6 +79,7 @@ data_, dt = clean_data(data_file, ['Fx', 'Fy', 'Fz', 'Potencia blanco'])
 id_holes = np.arange(0, 152, 50)
 data = data_[id_holes, 3, :] # Change the index for feature to analyze
 dt_f = dt
+
 # %%
 # === Plot in time =====
 fig, axs = plt.subplots()
