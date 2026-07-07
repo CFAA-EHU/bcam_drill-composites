@@ -33,7 +33,7 @@ entry_material = {2: 'c', 3: 'a', 4: 'a', 5: 'c'}
 tools = np.array([2, 3, 4, 5])
 data_tools = {}
 for tool in tools:
-    data_file = helper.get_files('Kistler', tool)[0]
+    data_file = helper.get_files('Kistler', tool)
     features = ['Fz']
     data, dt = helper.clean_data(data_file, features)
     data = data[:, 0]
@@ -50,7 +50,7 @@ features_tools = helper.get_features(
 X_tools, y_tools = helper.get_stable_features(
     features_tools,
     frac_holes=1.,
-    frac_times=0.2,
+    frac_times=0.01,
     seed=1234,
 )
 
@@ -62,7 +62,7 @@ fdata = features_tools[tool][:, 0, :]
 fig, axs = plt.subplots()
 axst = axs.twinx()
 
-h = np.array([132])
+h = np.array([3])
 axs.plot(fdata[h].T, label='smooth', color='b')
 axst.plot((np.diff(fdata[h], n=1, axis=-1).T/dt)**2, label='diff', color='r')
 axs.set_ylabel('smooth', color='b')
@@ -159,7 +159,7 @@ delta = 1e5
 
 # Find first index where fc > delta
 id_change = np.argmax(fc > delta, axis=-1)
-delay = 1100
+delay = 4500
 X_test = np.take_along_axis(fdata, id_change[:, None, None] + delay, axis=-1)[..., 0]
 X_test = sc.transform(X_test)
 y_pred = np.mean(

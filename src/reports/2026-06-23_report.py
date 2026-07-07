@@ -53,7 +53,7 @@ features_tools = helper.get_features(
 X_tools, y_tools = helper.get_stable_features(
     features_tools,
     frac_holes=1.,
-    frac_times=0.01,
+    frac_times=0.001,
     seed=1234,
 )
 
@@ -120,8 +120,8 @@ plt.show()
 
 # %%
 # === Plot features in time ===
-tool = 5
-h = 103
+tool = 4
+h = 1
 labels = [
     '0.04 kHz', '0.15- kHz', '0.15+ kHz', '0.3 kHz', '0.6 kHz'
 ]
@@ -288,7 +288,7 @@ axs[1, 0].set_xlabel('Probability of CPRF')
 
 # Plot probability in time
 # ------------------------
-hole = 83
+hole = 120
 fdata = features_tools[test_tool][hole]
 nf, nt = fdata.shape
 fdata = sc.transform(fdata.T)
@@ -440,6 +440,38 @@ fig.savefig(
     fname, dpi=300, bbox_inches='tight', format='png',
 )
 plt.show()
+
+#%%
+
+# VIP
+# Variable Importance in Projection (VIP) Score Calculation
+def vip(pls):
+    T = pls.x_scores_
+    W = pls.x_weights_
+    Q = pls.y_loadings_
+
+    p, A = W.shape
+
+    SSY = np.sum(T**2, axis=0) * np.sum(Q**2, axis=0)
+
+    vip_scores = np.zeros(p)
+
+    for j in range(p):
+        weight = np.array([
+            (W[j, a] / np.linalg.norm(W[:, a]))**2
+            for a in range(A)
+        ])
+
+        vip_scores[j] = np.sqrt(
+            p * np.sum(SSY * weight) / np.sum(SSY)
+        )
+
+    return vip_scores
+
+
+vip_scores = vip(pls)
+
+
 
 #%%
 # Train 100 models

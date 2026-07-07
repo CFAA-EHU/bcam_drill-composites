@@ -173,3 +173,102 @@ def get_stable_features(
         y_tools[tool] = y
 
     return X_tools, y_tools
+
+
+
+def get_stable_features_2(
+    features: dict[int, np.ndarray],
+    frac_holes: float = 1.0,
+    frac_times: float = 1.0,
+    seed: int | None = None,
+):
+
+    rng = np.random.default_rng(seed)
+
+    hole_selection = {}
+    time_selection = {}
+
+    N = 0
+    K = None
+
+    for tool, ft_data in features.items():
+
+        n_holes, n_features, n_times = ft_data.shape
+
+        if K is None:
+            K = n_features
+
+        # Selección de agujeros
+        if frac_holes < 1:
+            holes = rng.choice(
+                n_holes,
+                size=int(np.ceil(frac_holes * n_holes)),
+                replace=False,
+            )
+        else:
+            holes = np.arange(n_holes)
+
+        hole_selection[tool] = holes
+
+        if frac_times < 1:
+
+            cut0, cut1 = cuts_[(tool, entry_material_[tool])]
+            time_range = np.arange(cut0, cut1)
+            n_keep = max(1, int(np.ceil(frac_times * len(time_range))))
+            time_selection[tool] = (time_range, n_keep)
+            N += len(holes) * n_keep
+
+        else:
+
+            time_selection[tool] = None
+            N += len(holes) * n_times
+
+    
+
+    X = np.empty((N, K), dtype=np.float32)
+    y = np.empty(N, dtype=np.int8)
+
+    tool_idx = np.empty(N, dtype=np.int16)
+    hole_idx = np.empty(N, dtype=np.int32)
+    time_idx = np.empty(N, dtype=np.int32)
+
+    
+    pos = 0
+    hole_counter = 0
+
+    for tool, ft_data in features.items():
+
+        holes = hole_selection[tool]
+        time_info = time_selection[tool]
+
+        label = 0 if entry_material_[tool] == "a" else 1
+
+        for hole in holes:
+            signal = ft_data[hole]
+
+            if time_info is None:
+                t_idx = np.arange(signal.shape[1])
+
+            else:
+                time_range, n_keep = time_info
+                t_idx = rng.choice(
+                    time_range,
+                    size=n_keep,
+                    replace=False,
+                )
+
+                t_idx.sort()
+
+            signal = signal[:, t_idx].T
+            n = signal.shape[0]
+            end = pos + n
+
+            X[pos:end] = signal
+            y[pos:end] = label
+            tool_idx[pos:end] = tool
+            hole_idx[pos:end] = hole_counter
+            time_idx[pos:end] = t_idx
+            pos = end
+            hole_counter += 1
+
+    return X, y, tool_idx, hole_idx, time_idx
