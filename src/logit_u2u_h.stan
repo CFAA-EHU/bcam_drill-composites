@@ -16,10 +16,11 @@ data {
 
 parameters {
     vector[K] beta;
-    vector[T] alpha_raw;      // antes: alpha
-    vector[H] gamma_raw;      // antes: gamma
+    vector[T] alpha_raw;      // 
+    vector[H] gamma_raw;      // 
     real<lower=0> sigma_alpha;
     real<lower=0> sigma_gamma;
+    
 }
 
 transformed parameters {
@@ -34,6 +35,7 @@ model {
     sigma_alpha ~ exponential(2);
     sigma_gamma ~ exponential(2);
 
+    
     alpha_raw ~ normal(0, 1);
     gamma_raw ~ normal(0, 1);
 

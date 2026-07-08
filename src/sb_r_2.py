@@ -184,7 +184,7 @@ mode_fit = stan_model.optimize(
 fit_model = stan_model.laplace_sample(
     data=stan_data,
     mode=mode_fit,
-    draws=100,
+    draws=500,
     jacobian=True,
 )
 
@@ -198,9 +198,10 @@ fit_model = stan_model.laplace_sample(
 
 # %%
 
-X_test = X_tools[tool_idx == 4][:, :4]
-y_test = y_tools[tool_idx == 4]
+# No considera el efecto aleatorio de la herramienta
 
+X_test = X_tools[tool_idx == 3][:, :4]
+y_test = y_tools[tool_idx == 3]
 
 # Scaling
 X_test = scaler.transform(X_test)
@@ -208,6 +209,7 @@ X_test = scaler.transform(X_test)
 
 # Parámetros del modelo
 beta = fit_model.stan_variable('beta').mean(axis=0)   # vector de longitud 4
+gamma = fit_model.stan_variable('gamma').mean(axis=0)  # vector de longitud H
 
 logit_pred = X_test @ beta
 prob_pred = scipy.special.expit(logit_pred)
@@ -218,9 +220,11 @@ ax.hist(prob_pred[y_test == 0], bins=40, alpha=0.7, label='Aluminio')
 ax.hist(prob_pred[y_test == 1], bins=40, alpha=0.7, label='CFRP')
 ax.set_xlabel('Probabilidad predicha de CFRP')
 ax.set_ylabel('Frecuencia')
-ax.set_title('Tool 5 – Predicted Probability')
+ax.set_title('Tool 3 – Predicted Probability')
 ax.legend()
 plt.show()
+
+
 
 # %%
 
@@ -238,7 +242,7 @@ fc = (np.diff(fdata[:, 0, :], n=1, axis=-1) / dt) ** 2
 delta = 1e5
 id_change = np.argmax(fc > delta, axis=-1)
 
-delay = 1000
+delay = 2500
 X_test = np.take_along_axis(
     fdata, id_change[:, None, None] + delay, axis=-1
 )[..., 0]  # (n_holes, 4)
@@ -268,7 +272,9 @@ import os
 #Get draws
 draws = fit_model.draws_xr()
 beta_raw = draws['beta'].to_numpy()                # (cadenas, muestras, K)
-beta = beta_raw.reshape(-1, beta_raw.shape[-1])    # (total_muestras, K)
+beta = beta_raw.reshape(-1, beta_raw.shape[-1]) 
+sigma_alpha = draws['sigma_alpha'].to_numpy().reshape(-1)
+sigma_gamma = draws['sigma_gamma'].to_numpy().reshape(-1)
 del draws, beta_raw
 
 # 
@@ -365,4 +371,52 @@ axt1.set_yticks([])
 
 fig.subplots_adjust(wspace=0.2, hspace=0.3)
 plt.show()
+# %%
+# Sequential learning
+sigmoid = scipy.special.expit
+
+# Get samples from posterior
+#------------------------------------
+draws = fit_model.draws_xr()
+beta = draws["beta"].to_numpy().reshape(-1,4)
+
+
+# Estimate probabilities all long the transition for one hole
+
+hole_id = 2
+
+test_tool = np.setdiff1d(tools, tools_train)[0]
+signal = features_tools[test_tool][hole_id, :4, :]
+
+n_feat, n_samples = signal.shape
+X_test = signal.T
+X_test = scaler.transform(X_test)
+
+#gamma_ = alpha_ + rng.normal(loc=0, scale=sigma_gamma)
+
+
+eta = X_test @ beta.T 
+prob = sigmoid(eta)
+
+prob_low, prob_high, prob_mean = np.percentile(prob, [2.5, 97.5, 50], axis=1)
+
+
+
+# %%
+fig, ax = plt.subplots(figsize=(12,5))
+ax.plot(prob_mean, lw=2, label="Posterior mean")
+
+ax.fill_between(
+    np.arange(len(prob_mean)),
+    prob_low,
+    prob_high,
+    alpha=0.25,
+    label="95% Credible Interval"
+)
+
+ax.set_xlabel("Sample")
+ax.set_ylabel("P(CFRP)")
+ax.legend()
+plt.show()
+
 # %%
