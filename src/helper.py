@@ -7,7 +7,11 @@ import json
 
 import pandas as pd
 import numpy as np
+import matplotlib.pyplot as plt
+
 import scipy
+
+from sklearn.preprocessing import StandardScaler
 
 ptrn = re.compile(
     r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P(?P<p>\d+)_C(?P<col>\d+)_L1')
@@ -176,99 +180,364 @@ def get_stable_features(
 
 
 
-def get_stable_features_2(
-    features: dict[int, np.ndarray],
-    frac_holes: float = 1.0,
-    frac_times: float = 1.0,
-    seed: int | None = None,
+
+def train_bootstrap_models(
+    model_class,
+    model_params: dict,
+    X: np.ndarray,
+    y: np.ndarray,
+    groups,
+    B: int,
+    total_size=None,
+    random_state=None
+):
+    # Random state and Scaling data
+    rng = np.random.default_rng(random_state)
+    
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+    
+    # Get tool ids for balancing
+    unique_tools = np.unique(groups)
+    n_tools = len(unique_tools)
+    
+    # Sample size per tool and class
+    if total_size is None:
+        total_size = X.shape[0]
+    
+    # Samples per tools 
+    samples_per_tool = total_size // n_tools
+    remainder = total_size % n_tools  # if not exact the first tools get 1 more obs
+    
+    models = []
+    
+    for b in range(B):
+        indices_boot = []
+        for i, tool in enumerate(unique_tools):
+            # Index per tool
+            mask_tool = groups == tool
+            idx_tool = np.where(mask_tool)[0]
+            y_tool = y[mask_tool]
+            
+            # Split index per class
+            idx_class0 = idx_tool[y_tool == 0]
+            idx_class1 = idx_tool[y_tool == 1]
+            
+            # Number of samples for this tools in this replic
+            n_tool = samples_per_tool + (1 if i < remainder else 0)
+            
+            # Balance classes into the tool
+            n_per_class = n_tool // 2
+            # Adjust if its odd
+            n0 = n_per_class
+            n1 = n_tool - n0
+            
+            # If a class does not have a enough samples use all data
+            n0 = min(n0, len(idx_class0))
+            n1 = min(n1, len(idx_class1))
+            
+            # Resampling with replace
+            boot0 = rng.choice(idx_class0, size=n0, replace=True)
+            boot1 = rng.choice(idx_class1, size=n1, replace=True)
+            
+            indices_boot.append(np.concatenate([boot0, boot1]))
+        
+        # Mix all indexes
+        idx_boot = np.concatenate(indices_boot)
+        rng.shuffle(idx_boot)
+        
+        # Create bootstrap sample
+        X_boot = X_scaled[idx_boot]
+        y_boot = y[idx_boot]
+        
+        # Instanciar y entrenar modelo
+        if 'random_state' in model_params:
+            # Some models has random state
+            params = model_params.copy()
+            params['random_state'] = b if random_state is None else random_state + b
+        else:
+            params = model_params
+        
+        model = model_class(**params)
+        model.fit(X_boot, y_boot)
+        models.append(model)
+        
+        if (b+1) % 20 == 0 or b == 0:
+            print(f"Bootstrap réplica {b+1}/{B}")
+    
+    return scaler, models
+
+
+def predict_bootstrap_proba(models, X, scaler=None):
+      
+    if scaler is not None:
+        X = scaler.transform(X)
+ 
+    probas = np.column_stack([model.predict_proba(X)[:, 1] for model in models])
+    return probas
+
+
+def _bootstrap_stats(proba_matrix):
+    mean = np.mean(proba_matrix, axis=1)
+    ci_low = np.percentile(proba_matrix, 2.5, axis=1)
+    ci_high = np.percentile(proba_matrix, 97.5, axis=1)
+    return mean, ci_low, ci_high
+
+
+def report_data(
+    models,
+    scaler,
+    features_tool,
+    X_stable,
+    dt,
+    delta,
+    list_delays,
+    subsample_factor=1,
+    holes=None
 ):
 
-    rng = np.random.default_rng(seed)
+    n_holes = features_tool.shape[0]
+    n_time = features_tool.shape[2]
 
-    hole_selection = {}
-    time_selection = {}
+    subsample_factor = int(subsample_factor)
 
-    N = 0
-    K = None
+    # Transition index
+    fc = (np.diff(features_tool[:, 0, :], axis=-1) / dt) ** 2
+    id_change = np.argmax(fc > delta, axis=-1)
 
-    for tool, ft_data in features.items():
+    # Stable zone
+    probas_stable = predict_bootstrap_proba(models, X_stable, scaler=scaler)
+    stable_mean, stable_ci_low, stable_ci_high = _bootstrap_stats(probas_stable)
 
-        n_holes, n_features, n_times = ft_data.shape
+    # Transition probabilities
+    transition_probas = {}
+    transition_mean = {}
+    transition_ci_low = {}
+    transition_ci_high = {}
 
-        if K is None:
-            K = n_features
+    for delay in list_delays:
 
-        # Selección de agujeros
-        if frac_holes < 1:
-            holes = rng.choice(
-                n_holes,
-                size=int(np.ceil(frac_holes * n_holes)),
-                replace=False,
-            )
-        else:
-            holes = np.arange(n_holes)
+        idx = id_change[:, None, None] + delay
 
-        hole_selection[tool] = holes
+        X_trans = np.take_along_axis(
+            features_tool[:, :4, :],
+            idx,
+            axis=-1
+        )[..., 0]
 
-        if frac_times < 1:
+        probas_trans = predict_bootstrap_proba(
+            models,
+            X_trans,
+            scaler=scaler
+        )
 
-            cut0, cut1 = cuts_[(tool, entry_material_[tool])]
-            time_range = np.arange(cut0, cut1)
-            n_keep = max(1, int(np.ceil(frac_times * len(time_range))))
-            time_selection[tool] = (time_range, n_keep)
-            N += len(holes) * n_keep
+        mean, low, high = _bootstrap_stats(probas_trans)
 
-        else:
+        transition_probas[delay] = probas_trans
+        transition_mean[delay] = mean
+        transition_ci_low[delay] = low
+        transition_ci_high[delay] = high
 
-            time_selection[tool] = None
-            N += len(holes) * n_times
+    # Temporal evolution
+    if holes is None:
+        holes = range(n_holes)
 
-    
+    time_idx = np.arange(0, n_time, subsample_factor)
+    time_axis = time_idx * dt
 
-    X = np.empty((N, K), dtype=np.float32)
-    y = np.empty(N, dtype=np.int8)
+    time_probas = []
+    time_mean = []
+    time_ci_low = []
+    time_ci_high = []
+    hole_data = []
 
-    tool_idx = np.empty(N, dtype=np.int16)
-    hole_idx = np.empty(N, dtype=np.int32)
-    time_idx = np.empty(N, dtype=np.int32)
+    for h in holes:
 
-    
-    pos = 0
-    hole_counter = 0
+        X_time = features_tool[h, :4, :].T
 
-    for tool, ft_data in features.items():
+        probas_time = predict_bootstrap_proba(
+            models,
+            X_time,
+            scaler=scaler
+        )
 
-        holes = hole_selection[tool]
-        time_info = time_selection[tool]
+        mean, low, high = _bootstrap_stats(probas_time)
 
-        label = 0 if entry_material_[tool] == "a" else 1
+        time_probas.append(probas_time[time_idx])
+        time_mean.append(mean[time_idx])
+        time_ci_low.append(low[time_idx])
+        time_ci_high.append(high[time_idx])
+        hole_data.append(features_tool[h, 0, time_idx])
 
-        for hole in holes:
-            signal = ft_data[hole]
+    precalc = {
+        "stable_mean": stable_mean,
+        "stable_ci_low": stable_ci_low,
+        "stable_ci_high": stable_ci_high,
+        "transition_probas": transition_probas,
+        "transition_mean": transition_mean,
+        "transition_ci_low": transition_ci_low,
+        "transition_ci_high": transition_ci_high,
+        "time_probas": time_probas,
+        "time_mean": time_mean,
+        "time_ci_low": time_ci_low,
+        "time_ci_high": time_ci_high,
+        "hole_data": hole_data,
+        "time_axis": time_axis,
+        "id_change": id_change,
+        "dt": dt,
+        "holes": list(holes)
+    }
 
-            if time_info is None:
-                t_idx = np.arange(signal.shape[1])
+    return precalc
 
-            else:
-                time_range, n_keep = time_info
-                t_idx = rng.choice(
-                    time_range,
-                    size=n_keep,
-                    replace=False,
-                )
 
-                t_idx.sort()
+def plot_model_report(
+    precalc,
+    hole,
+    delay,
+    material,
+    model_name,
+    figsize=(10, 8)
+):
+    # 1. Localizar la posición del agujero en las listas precalculadas
+    if 'holes' in precalc and precalc['holes'] is not None:
+        try:
+            hole_pos = precalc['holes'].index(hole)
+        except ValueError:
+            raise ValueError(f"El agujero {hole} no está en la lista de agujeros precalculados: {precalc['holes']}")
+    else:
+        hole_pos = hole
 
-            signal = signal[:, t_idx].T
-            n = signal.shape[0]
-            end = pos + n
+    # 2. Extraer las estadísticas necesarias
+    stable_mean = precalc['stable_mean']
+    trans_mean  = precalc['transition_mean'][delay]
+    time_mean   = precalc['time_mean'][hole_pos]
+    time_ci_low = precalc['time_ci_low'][hole_pos]
+    time_ci_high = precalc['time_ci_high'][hole_pos]
+    hole_data   = precalc['hole_data'][hole_pos]
+    time_axis   = precalc['time_axis']
+    id_change_h = precalc['id_change'][hole]   # id_change es array completo, se indexa con el número original
+    dt          = precalc['dt']
+    delay_ms    = delay * dt * 1000
 
-            X[pos:end] = signal
-            y[pos:end] = label
-            tool_idx[pos:end] = tool
-            hole_idx[pos:end] = hole_counter
-            time_idx[pos:end] = t_idx
-            pos = end
-            hole_counter += 1
+    # 3. Crear figura
+    fig, axs = plt.subplots(2, 2, figsize=figsize)
 
-    return X, y, tool_idx, hole_idx, time_idx
+    # Panel (0,0): Estable
+    axs[0, 0].hist(stable_mean, bins=40, color='C0', edgecolor='white')
+    axs[0, 0].set_title(f"Stable zone - {material}")
+    axs[0, 0].set_xlabel("Probability of CFRP")
+    axs[0, 0].set_ylabel("Frequency")
+    axs[0, 0].set_yscale('log')
+
+    # Panel (1,0): Transición
+    axs[1, 0].hist(trans_mean, bins=40, color='C0', edgecolor='white')
+    axs[1, 0].set_title(f"{delay_ms:.0f} ms into transition - {material}")
+    axs[1, 0].set_xlabel("Probability of CFRP")
+
+    # Panel (0,1): Evolución temporal completa
+    ax_twin0 = axs[0, 1].twinx()
+    axs[0, 1].plot(time_axis, time_mean, color='C0', label=f'{model_name} mean')
+    axs[0, 1].fill_between(time_axis, time_ci_low, time_ci_high,
+                           alpha=0.25, color='C0', label='95% CI')
+    ax_twin0.plot(time_axis, hole_data, color='black', alpha=0.5, linewidth=0.8)
+    axs[0, 1].set_title(f"Probability in time: hole {hole}")
+    axs[0, 1].set_xlabel("Time (s)")
+    axs[0, 1].set_ylabel("Probability of CFRP")
+    axs[0, 1].set_ylim(0, 1)
+    ax_twin0.set_yticks([])
+
+    # Panel (1,1): Zoom
+    ax_twin1 = axs[1, 1].twinx()
+    axs[1, 1].plot(time_axis, time_mean, color='C0')
+    axs[1, 1].fill_between(time_axis, time_ci_low, time_ci_high,
+                           alpha=0.25, color='C0')
+    ax_twin1.plot(time_axis, hole_data, color='black', alpha=0.5, linewidth=0.8)
+
+    t_change = id_change_h * dt
+    t_detect = (id_change_h + delay) * dt
+    axs[1, 1].axvline(t_change, color='red', linestyle='--', label='Transition')
+    axs[1, 1].axvline(t_detect, color='magenta', linestyle='--', label='Detection')
+
+    margin = 0.2
+    xlim_left = max(0, t_change - margin)
+    xlim_right = t_detect + margin
+    axs[1, 1].set_xlim(xlim_left, xlim_right)
+    axs[1, 1].set_ylim(0, 1)
+    axs[1, 1].set_title(f"Zoom to transition: hole {hole}")
+    axs[1, 1].set_xlabel("Time (s)")
+    axs[1, 1].set_ylabel("Probability of CFRP")
+    axs[1, 1].legend(loc='upper left')
+    ax_twin1.set_yticks([])
+
+    fig.suptitle(f"Model: {model_name} | Tool {precalc.get('tool_id', '')}",
+                 fontsize=13, y=1.02)
+    fig.subplots_adjust(wspace=0.3, hspace=0.4)
+    plt.show()
+
+
+import numpy as np
+
+def detection_report(
+    precalc,
+    hole,
+    thresholds=(0.75, 0.85, 0.95, 0.99),
+    m=5,
+    ci=95
+):
+
+    try:
+        hole_pos = precalc["holes"].index(hole)
+    except ValueError:
+        raise ValueError(f"Hole {hole} was not precalculated.")
+
+    proba_matrix = precalc["time_probas"][hole_pos]
+    id_change = precalc["id_change"][hole]
+    dt = precalc["dt"]
+
+    alpha = (100 - ci) / 2
+    lower = np.percentile(proba_matrix, alpha, axis=1)
+
+    results = {}
+
+    for threshold in thresholds:
+
+        detected = False
+
+        for start in range(id_change, len(lower) - m + 1):
+
+            if np.all(lower[start:start+m] >= threshold):
+
+                end = start + m - 1
+                sample_delay = start - id_change
+
+                results[threshold] = {
+                    "detected": True,
+                    "threshold": threshold,
+                    "id_change": id_change,
+                    "id_detection_start": start,
+                    "id_detection_end": end,
+                    "sample_delay": sample_delay,
+                    "time_delay": sample_delay * dt,
+                    "time_delay_ms": sample_delay * dt * 1000,
+                    "lower_probability": lower[start]
+                }
+
+                detected = True
+                break
+
+        if not detected:
+
+            results[threshold] = {
+                "detected": False,
+                "threshold": threshold,
+                "id_change": id_change,
+                "id_detection_start": None,
+                "id_detection_end": None,
+                "sample_delay": None,
+                "time_delay": np.nan,
+                "time_delay_ms": np.nan,
+                "lower_probability": np.nan
+            }
+
+    return results

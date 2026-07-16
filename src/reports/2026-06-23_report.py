@@ -53,7 +53,7 @@ features_tools = helper.get_features(
 X_tools, y_tools = helper.get_stable_features(
     features_tools,
     frac_holes=1.,
-    frac_times=0.001,
+    frac_times=0.01,
     seed=1234,
 )
 
@@ -189,7 +189,7 @@ tools_train = [2, 3, 5]
 X = np.vstack([X_tools[tool] for tool in tools_train])
 y = np.hstack([y_tools[tool] for tool in tools_train])
 sc = StandardScaler()
-X = sc.fit_transform(X)
+X = sc.fit_transform(X[:,:4])
 
 data = {
     'N': X.shape[0],
@@ -208,7 +208,7 @@ mode_fit = stan_model.optimize(
 fit_model = stan_model.laplace_sample(
     data=data,
     mode=mode_fit,
-    draws=100,
+    draws=200,
     jacobian=True,
 )
 
@@ -247,7 +247,7 @@ fig, axs = plt.subplots(ncols=2, nrows=2, figsize=(10, 8))
 
 # Plot probability at stable zone
 # -------------------------------
-X_test = sc.transform(X_tools[test_tool])
+X_test = sc.transform(X_tools[test_tool][:, :4])
 sigmoid = scipy.special.expit
 X_proj = np.mean(
     sigmoid(X_test @ beta.T + bias[None, :]),
@@ -274,7 +274,7 @@ delta = 1e5
 # Find first index where fc > delta
 id_change = np.argmax(fc > delta, axis=-1)
 delay = 1000
-X_test = np.take_along_axis(fdata, id_change[:, None, None] + delay, axis=-1)[..., 0]
+X_test = np.take_along_axis(fdata[:,:4,:], id_change[:, None, None] + delay, axis=-1)[..., 0]
 X_test = sc.transform(X_test)
 y_pred = np.mean(
     sigmoid(X_test @ beta.T + bias[None, :]),
@@ -288,10 +288,10 @@ axs[1, 0].set_xlabel('Probability of CPRF')
 
 # Plot probability in time
 # ------------------------
-hole = 120
+hole = 83
 fdata = features_tools[test_tool][hole]
-nf, nt = fdata.shape
-fdata = sc.transform(fdata.T)
+nf, nt = fdata[:4, :].shape
+fdata = sc.transform(fdata[:4, :].T)
 y_pred = np.mean(
     sigmoid(fdata @ beta.T + bias[None, :]),
     axis=1
@@ -435,10 +435,10 @@ ax.grid(alpha=0.3)
 
 fig.subplots_adjust(wspace=0.2, hspace=0.3)
 
-fname = os.path.join(DIR, f'PLS_Exploration.png')
-fig.savefig(
-    fname, dpi=300, bbox_inches='tight', format='png',
-)
+#fname = os.path.join(DIR, f'PLS_Exploration.png')
+#fig.savefig(
+#    fname, dpi=300, bbox_inches='tight', format='png',
+#)
 plt.show()
 
 #%%
