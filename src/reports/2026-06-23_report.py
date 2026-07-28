@@ -186,6 +186,7 @@ plt.show()
 # %%
 # === Fit model: logistic regression ===
 tools_train = [2, 3, 5]
+
 X = np.vstack([X_tools[tool] for tool in tools_train])
 y = np.hstack([y_tools[tool] for tool in tools_train])
 sc = StandardScaler()
@@ -208,7 +209,7 @@ mode_fit = stan_model.optimize(
 fit_model = stan_model.laplace_sample(
     data=data,
     mode=mode_fit,
-    draws=200,
+    draws=500,
     jacobian=True,
 )
 

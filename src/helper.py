@@ -10,8 +10,22 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 import scipy
+from scipy.stats import randint, uniform, loguniform
 
 from sklearn.preprocessing import StandardScaler
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.model_selection import StratifiedKFold, RandomizedSearchCV
+from sklearn.linear_model import LogisticRegression
+from sklearn.svm import SVC
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.model_selection import GridSearchCV
+
+from xgboost import XGBClassifier
+
+
+
+
 
 ptrn = re.compile(
     r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P(?P<p>\d+)_C(?P<col>\d+)_L1')
@@ -138,7 +152,8 @@ def get_stable_features(
         features:dict[int, np.ndarray],
         frac_holes:float = 1.,
         frac_times:float = 1.,
-        seed=None
+        seed=None,
+        flatten: bool = True
     ):
     rng = np.random.default_rng(seed)
     children = rng.spawn(len(features))
@@ -165,21 +180,38 @@ def get_stable_features(
             x = ft_data[idx_t]
 
         # Reshape x to (n_samples, n_features)
-        n_samples = x.shape[0] * x.shape[2]
-        n_features = x.shape[1]
-        x = x.transpose(0, 2, 1).reshape(n_samples, n_features)
-        # Labels: 0 is aluminum, 1 is CPRF
-        if entry_material_[tool] == 'a':
-            y = np.zeros(x.shape[0], dtype=int)
+        # (holes, features, time) -> (holes, time, features)
+        x = np.transpose(x, (0, 2, 1))
+        
+        if flatten:
+        
+            # Frecuentistas
+            n_samples = x.shape[0] * x.shape[1]
+            n_features = x.shape[2]
+        
+            X = x.reshape(n_samples, n_features)
+        
+            if entry_material_[tool] == 'a':
+                y = np.zeros(n_samples, dtype=int)
+            else:
+                y = np.ones(n_samples, dtype=int)
+        
         else:
-            y = np.ones(x.shape[0], dtype=int)
-        X_tools[tool] = x
+        
+            # Modelo secuencial
+            X = x
+        
+            if entry_material_[tool] == 'a':
+                y = np.zeros((x.shape[0], x.shape[1]), dtype=int)
+            else:
+                y = np.ones((x.shape[0], x.shape[1]), dtype=int)
+        
+        X_tools[tool] = X
         y_tools[tool] = y
-
     return X_tools, y_tools
 
 
-
+# Train boostrap models
 
 def train_bootstrap_models(
     model_class,
@@ -192,7 +224,7 @@ def train_bootstrap_models(
     random_state=None
 ):
     # Random state and Scaling data
-    rng = np.random.default_rng(random_state)
+    rng = np.random.default_rng(random_state) # Revisar la semilla con funcion spawn
     
     scaler = StandardScaler()
     X_scaled = scaler.fit_transform(X)
@@ -284,6 +316,8 @@ def _bootstrap_stats(proba_matrix):
     return mean, ci_low, ci_high
 
 
+# Get probs and IC for models
+
 def report_data(
     models,
     scaler,
@@ -320,7 +354,7 @@ def report_data(
         idx = id_change[:, None, None] + delay
 
         X_trans = np.take_along_axis(
-            features_tool[:, :4, :],
+            features_tool[:, :, :],
             idx,
             axis=-1
         )[..., 0]
@@ -353,7 +387,7 @@ def report_data(
 
     for h in holes:
 
-        X_time = features_tool[h, :4, :].T
+        X_time = features_tool[h, :, :].T
 
         probas_time = predict_bootstrap_proba(
             models,
@@ -390,6 +424,8 @@ def report_data(
 
     return precalc
 
+
+# Report per hole
 
 def plot_model_report(
     precalc,
@@ -444,7 +480,7 @@ def plot_model_report(
     axs[0, 1].set_title(f"Probability in time: hole {hole}")
     axs[0, 1].set_xlabel("Time (s)")
     axs[0, 1].set_ylabel("Probability of CFRP")
-    axs[0, 1].set_ylim(0, 1)
+    axs[0, 1].set_ylim(0, 1.05)
     ax_twin0.set_yticks([])
 
     # Panel (1,1): Zoom
@@ -463,7 +499,7 @@ def plot_model_report(
     xlim_left = max(0, t_change - margin)
     xlim_right = t_detect + margin
     axs[1, 1].set_xlim(xlim_left, xlim_right)
-    axs[1, 1].set_ylim(0, 1)
+    axs[1, 1].set_ylim(0, 1.05)
     axs[1, 1].set_title(f"Zoom to transition: hole {hole}")
     axs[1, 1].set_xlabel("Time (s)")
     axs[1, 1].set_ylabel("Probability of CFRP")
@@ -476,7 +512,7 @@ def plot_model_report(
     plt.show()
 
 
-import numpy as np
+# Time detection
 
 def detection_report(
     precalc,
@@ -539,5 +575,224 @@ def detection_report(
                 "time_delay_ms": np.nan,
                 "lower_probability": np.nan
             }
+
+    return results
+
+# Define for variable selection
+
+def pls_vip(pls):
+
+    T = pls.x_scores_
+    W = pls.x_weights_
+    Q = pls.y_loadings_
+
+    p = W.shape[0]
+    h = W.shape[1]
+
+    s = np.diag(T.T @ T @ Q.T @ Q)
+
+    total_s = np.sum(s)
+
+    vip_scores = np.zeros(p)
+
+    for j in range(p):
+
+        weight = np.array([
+            (W[j, a]**2) / np.sum(W[:, a]**2)
+            for a in range(h)
+        ])
+
+        vip_scores[j] = np.sqrt(
+            p * np.sum(s * weight) / total_s
+        )
+
+    return vip_scores
+
+# Optimize machine learning algorithms: lr, rf, xgb, svc
+
+def optimize_classifier(
+    model_name,
+    X,
+    y,
+    scoring="neg_log_loss",
+    n_iter=100,
+    splits = 5,
+    random_state=123,
+    n_jobs=-1,
+):
+
+    cv = StratifiedKFold(
+    n_splits=splits,
+    shuffle=True,
+    random_state=random_state,
+)
+
+    # Logistic Regression
+    if model_name == "lr":
+
+        pipeline = Pipeline([
+            ("scaler", StandardScaler()),
+            ("model", LogisticRegression(
+                solver="saga",
+                penalty="l2",
+                max_iter=5000,
+                random_state=random_state,
+            ))
+        ])
+
+        param_grid = {
+            "model__C": np.logspace(-5, 5, 80),
+        }
+
+        search = GridSearchCV(
+            estimator=pipeline,
+            param_grid=param_grid,
+            scoring=scoring,
+            cv=cv,
+            n_jobs=n_jobs,
+            refit=True,
+            return_train_score=True,
+        )
+
+    # SVM - Lineal
+    # Support Vector Machine (Linear)
+    elif model_name == "svc_linear":
+
+        pipeline = Pipeline([
+            ("scaler", StandardScaler()),
+            ("model", SVC(
+                kernel="linear",
+                probability=True,
+                random_state=random_state,
+            ))
+        ])
+
+        param_dist = {
+            "model__C": loguniform(1e-4, 1e4),
+        }
+
+        search = RandomizedSearchCV(
+            estimator=pipeline,
+            param_distributions=param_dist,
+            n_iter=n_iter,
+            scoring=scoring,
+            cv=cv,
+            random_state=random_state,
+            n_jobs=n_jobs,
+            refit=True,
+            return_train_score=True,
+        )
+
+
+
+    
+    # Support Vector Machine (RBF)
+    elif model_name == "svc_rbf":
+
+        pipeline = Pipeline([
+            ("scaler", StandardScaler()),
+            ("model", SVC(
+                kernel="rbf",
+                probability=True,
+                random_state=random_state,
+            ))
+        ])
+
+        param_dist = {
+            "model__C": loguniform(1e-2, 1e2),
+            "model__gamma": loguniform(1e-1, 1e1),
+        }
+
+        search = RandomizedSearchCV(
+            estimator=pipeline,
+            param_distributions=param_dist,
+            n_iter=n_iter,
+            scoring=scoring,
+            cv=cv,
+            random_state=random_state,
+            n_jobs=n_jobs,
+            refit=True,
+            return_train_score=True,
+        )
+
+    # Random Forest
+    elif model_name == "rf":
+
+        pipeline = Pipeline([
+            ("model", RandomForestClassifier(
+                random_state=random_state
+            ))
+        ])
+
+        param_dist = {
+            "model__n_estimators": randint(100, 1000),
+            "model__max_depth": [None, 5, 10, 20, 30],
+            "model__min_samples_leaf": randint(1, 20),
+            "model__max_features": ["sqrt", "log2", None],
+        }
+
+        search = RandomizedSearchCV(
+            estimator=pipeline,
+            param_distributions=param_dist,
+            n_iter=n_iter,
+            scoring=scoring,
+            cv=cv,
+            random_state=random_state,
+            n_jobs=n_jobs,
+            refit=True,
+            return_train_score=True,
+        )
+
+    # XGBoost
+    elif model_name == "xgb":
+
+        pipeline = Pipeline([
+            ("model", XGBClassifier(
+                objective="binary:logistic",
+                eval_metric="logloss",
+                random_state=random_state,
+                tree_method = 'hist'
+            ))
+        ])
+
+        param_dist = {
+            "model__n_estimators": randint(100, 1000),
+            "model__learning_rate": loguniform(1e-3, 0.3),
+            "model__max_depth": randint(2, 8),
+            "model__min_child_weight": randint(1, 10),
+            "model__subsample": uniform(0.5, 0.5),
+            "model__colsample_bytree": uniform(0.5, 0.5),
+        }
+
+        search = RandomizedSearchCV(
+            estimator=pipeline,
+            param_distributions=param_dist,
+            n_iter=n_iter,
+            scoring=scoring,
+            cv=cv,
+            random_state=random_state,
+            n_jobs=n_jobs,
+            refit=True,
+            return_train_score=True,
+        )
+
+    else:
+        raise ValueError(f"Unknown model: {model_name}")
+
+    # Entrenamiento
+    search.fit(
+        X,
+        y,
+    )
+
+    idx = search.best_index_
+
+    results = {
+        "best_model": search.best_estimator_,
+        "best_params": search.best_params_,
+        "best_score": search.best_score_,
+        "best_std": search.cv_results_["std_test_score"][idx],
+        "cv_results": search.cv_results_,
+    }
 
     return results

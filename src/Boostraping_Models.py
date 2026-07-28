@@ -68,13 +68,19 @@ X_tools, y_tools = helper.get_stable_features(
 
 #%%
 # ==== Data for training ====
-tools_train = [4, 3, 5]
+tools_train = [2, 3, 5]
 
 X = np.vstack([X_tools[tool] for tool in tools_train])
 y = np.hstack([y_tools[tool] for tool in tools_train])
 
+cols_ = [0,1,2,3,5]
+
+X = X[:, cols_]
+
 # groups for balancing
 groups = np.hstack([[tool]*len(X_tools[tool]) for tool in tools_train])
+
+
 
 
 #%%
@@ -88,22 +94,22 @@ lr_params = {
 }
 
 rf_params = {
-    'n_estimators': 100,        # número de árboles por modelo
+    'n_estimators': 211,        # número de árboles por modelo
     'max_depth': None,          # sin límite de profundidad
-    'min_samples_leaf': 5,      # regularización en hojas
+    'min_samples_leaf': 1,      # regularización en hojas
     'bootstrap': True,          # aunque el bootstrap externo ya está, esto añade diversidad interna
     'random_state': 123,        # la función lo cambiará por réplica
     'n_jobs': -1                # paralelizar construcción de árboles
 }
 
 xgb_params = {
-    'n_estimators': 300,
-    'learning_rate': 0.05,
-    'max_depth': 3,
-    'min_child_weight': 10,
+    'n_estimators': 477,
+    'learning_rate': 0.243,
+    'max_depth': 4,
+    'min_child_weight': 1,
     'gamma': 1.0,
-    'subsample': 1.0,          
-    'colsample_bytree': 1.0,   
+    'subsample': 0.858,          
+    'colsample_bytree': 0.731,   
     'reg_alpha': 0.0,
     'reg_lambda': 1.0,
     'objective': 'binary:logistic',
@@ -115,11 +121,11 @@ xgb_params = {
 svc_params = {
     'estimator': SVC(
         kernel='rbf',
-        C=1.0,
-        gamma='scale',
+        C= 6.1077,
+        gamma= 0.3735,
         random_state=123      # se mantendrá fijo, pero es aceptable
     ),
-    'method': 'sigmoid',     # calibración Platt (rápida)
+    'method': 'sigmoid',     # calibración Platt
     'ensemble': False,       # exactamente como pide el FutureWarning
     'cv': 5                  # pliegues internos para calibrar; si tus muestras bootstrap son pequeñas, reduce este número o usa 'prefit' con cuidado
 }
@@ -130,40 +136,40 @@ svc_params = {
 lr_scaler, lr_models = helper.train_bootstrap_models(
     model_class= LogisticRegression,
     model_params= lr_params,
-    X = X[:,:4],
+    X = X,
     y =y,
     groups= groups,
-    B = 200
+    B = 100
 )
 
 # ==== Train 200 rf_models ====
 rf_scaler, rf_models = helper.train_bootstrap_models(
     model_class = RandomForestClassifier,
     model_params= rf_params,
-    X = X[:, :4],
+    X = X,
     y= y,
     groups= groups,
-    B = 200
+    B = 100
 )
 
 # ===== Train 200 gb_models =====
 xgb_scaler, xgb_models = helper.train_bootstrap_models(
     model_class= XGBClassifier,
     model_params= xgb_params,
-    X = X[:, :4],
+    X = X,
     y = y,
     groups= groups,
-    B = 200    
+    B = 100    
 )
 
 # ==== Train 200 Linear SVC_Models ====
 svc_scaler, svc_models = helper.train_bootstrap_models(
     model_class= CalibratedClassifierCV,
     model_params= svc_params,
-    X= X[:, :4],
+    X= X,
     y = y,
     groups= groups,
-    B = 200
+    B = 100
 )
 
 # %%
@@ -179,7 +185,7 @@ delta = 1e5
 
 dt = dt
 figsize = (10, 8)
-X_stable = X_tools[test_tool][:, :4]
+X_stable = X_tools[test_tool][:, cols_]
 
 # Test holes
 holes = [1, 32, 83, 120, 151]
@@ -190,11 +196,11 @@ holes = [1, 32, 83, 120, 151]
 prob_data_lr = helper.report_data(
     models = lr_models,
     scaler = lr_scaler,
-    features_tool= features_tools[test_tool][:,:4,:],
+    features_tool= features_tools[test_tool][:,cols_,:],
     X_stable= X_stable,
     dt = dt,
     delta= delta,
-    list_delays= [10, 100, 500, 1000, 1500, 2000],
+    list_delays= [2000],
     subsample_factor= 1,
     holes= holes
 )
@@ -217,11 +223,11 @@ helper.plot_model_report(
 prob_data_rf = helper.report_data(
     models= rf_models,
     scaler= rf_scaler,
-    features_tool= features_tools[test_tool][:,:4,:],
+    features_tool= features_tools[test_tool][:,cols_,:],
     X_stable= X_stable,
     dt = dt,
     delta= delta,
-    list_delays= [10, 100, 500, 1000, 1500, 2000],
+    list_delays= [2000],
     subsample_factor= 1,
     holes= holes
 )
@@ -231,8 +237,8 @@ prob_data_rf = helper.report_data(
 # ==== Report for Random Forest ====
 helper.plot_model_report(
     precalc= prob_data_rf,
-    hole = 32,  # use idxs
-    delay = 1500,
+    hole = 151,  # use id
+    delay = 2000,
     material= material,
     model_name= 'Random Forest',
     figsize= (10, 8)
@@ -242,11 +248,11 @@ helper.plot_model_report(
 prob_data_xgb = helper.report_data(
     models= xgb_models,
     scaler= xgb_scaler,
-    features_tool= features_tools[test_tool][:,:4,:],
+    features_tool= features_tools[test_tool][:,cols_,:],
     X_stable= X_stable,
     dt = dt,
     delta= delta,
-    list_delays= [10, 100, 500, 1000, 1500, 2000],
+    list_delays= [2000],
     subsample_factor= 1,
     holes= holes
 )
@@ -267,11 +273,11 @@ helper.plot_model_report(
 prob_data_svc = helper.report_data(
     models= svc_models,
     scaler= svc_scaler,
-    features_tool= features_tools[test_tool][:,:4,:],
+    features_tool= features_tools[test_tool][:,cols_,:],
     X_stable= X_stable,
     dt = dt,
     delta= delta,
-    list_delays= [10, 100, 500, 1000, 1500, 2000],
+    list_delays= [2000],
     subsample_factor= 1,
     holes= holes
 )
@@ -282,7 +288,7 @@ prob_data_svc = helper.report_data(
 helper.plot_model_report(
     precalc= prob_data_svc,
     hole = 151,   
-    delay = 1500,
+    delay = 2000,
     material= material,
     model_name= 'Support Vector Machines',
     figsize= (10, 8)
@@ -296,7 +302,7 @@ lr_times = helper.detection_report(
     precalc= prob_data_lr,
     hole = 151,
     thresholds= [0.65, 0.75, 0.85, 0.95, 0.99 ],
-    m = 1000,
+    m = 100,
     ci = 99
 )
 
@@ -304,7 +310,7 @@ rf_times = helper.detection_report(
     precalc= prob_data_rf,
     hole = 151,
     thresholds= [0.65, 0.75, 0.85, 0.95, 0.99 ],
-    m = 1000,
+    m = 100,
     ci = 99 
 )
 
@@ -312,7 +318,7 @@ xgb_times = helper.detection_report(
     precalc= prob_data_xgb,
     hole = 151,
     thresholds= [0.65, 0.75, 0.85, 0.95, 0.99 ],
-    m = 1000,
+    m = 100,
     ci = 99 
 )
 
@@ -320,7 +326,9 @@ svc_times = helper.detection_report(
     precalc= prob_data_svc,
     hole = 151,
     thresholds= [0.65, 0.75, 0.85, 0.95, 0.99 ],
-    m = 1000,
+    m = 100,
     ci = 99 
 )
 
+
+# %%

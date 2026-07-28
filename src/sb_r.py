@@ -511,3 +511,85 @@ def get_stable_features_2(
             hole_counter += 1
 
     return X, y, tool_idx, hole_idx, time_idx
+
+
+
+#%%
+
+# ==== Lasso Feature Selection for non-linear model ====
+
+import numpy as np
+import pandas as pd
+
+from sklearn.preprocessing import PolynomialFeatures, StandardScaler
+from sklearn.linear_model import LogisticRegressionCV
+
+
+def lasso_selection(
+    X,
+    y,
+    feature_names,
+    degree=2,
+    interaction_only=False,
+    cv=5,
+    random_state=123,
+):
+    """
+    LASSO logistic regression with automatic lambda selection by cross-validation.
+    """
+
+    poly = PolynomialFeatures(
+        degree=degree,
+        interaction_only=interaction_only,
+        include_bias=False,
+    )
+
+    X_poly = poly.fit_transform(X)
+    poly_names = poly.get_feature_names_out(feature_names)
+
+    scaler = StandardScaler()
+    X_poly = scaler.fit_transform(X_poly)
+
+    clf = LogisticRegressionCV(
+        penalty="l1",
+        solver="saga",
+        scoring="neg_log_loss",
+        Cs=np.logspace(-4, 4, 40),
+        cv=cv,
+        max_iter=10000,
+        random_state=random_state,
+        n_jobs=-1,
+        refit=True,
+    )
+
+    clf.fit(X_poly, y)
+
+    coef = clf.coef_.ravel()
+
+    results = pd.DataFrame({
+        "feature": poly_names,
+        "coefficient": coef,
+    })
+
+    results["abs_coef"] = np.abs(results["coefficient"])
+    results["selected"] = results["coefficient"] != 0
+    results = results.sort_values(
+        "abs_coef",
+        ascending=False,
+        ignore_index=True,
+    )
+
+    selected = results.loc[
+        results.selected,
+        "feature"
+    ].tolist()
+
+    return {
+        "model": clf,
+        "poly": poly,
+        "scaler": scaler,
+        "results": results,
+        "selected_features": selected,
+        "C": clf.C_[0],
+        "lambda": 1 / clf.C_[0],
+    }
