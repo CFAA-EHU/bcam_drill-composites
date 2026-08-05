@@ -1,16 +1,268 @@
 # Data exploration for a single drilled column
 # %%
 # ==== Import packages ====
-import os
-import re
-import json
+import sys
+from pathlib import Path
 
-import pandas as pd
 import numpy as np
 import scipy
-import pywt
+from sklearn.preprocessing import StandardScaler
+import cmdstanpy
+import matplotlib
 import matplotlib.pyplot as plt
 
+import helper
+
+
+matplotlib.use("TkAgg")
+
+def _configure_cmdstan_from_env() -> None:
+    """Ensure cmdstanpy can find CmdStan installed inside the active env."""
+    import os
+    if os.environ.get('CMDSTAN'):
+        return
+
+    cmdstan_candidate = Path(sys.executable).resolve().parent / 'cmdstan'
+    if cmdstan_candidate.exists():
+        cmdstanpy.set_cmdstan_path(str(cmdstan_candidate))
+
+
+_configure_cmdstan_from_env()
+
+# %%
+# ==== Load data ====
+entry_material = {2: 'c', 3: 'a', 4: 'a', 5: 'c'}
+tools = np.array([2, 3, 4, 5])
+data_tools = {}
+for tool in tools:
+    data_file = helper.get_files('Kistler', tool)
+    features = ['Fz']
+    data, dt = helper.clean_data(data_file, features)
+    data = data[:, 0]
+    data = data - np.mean(data[..., :5000], axis=-1, keepdims=True)
+    data_tools[tool] = data
+del data
+
+# ==== Extract features ====
+features_tools = helper.get_features(
+    {k: data_tools[k] for k in tools},
+    dt
+)
+# %%
+threshold = 1.
+T = 50 # ms
+
+X_tools, y_tools = {}, {}
+for tool, features in features_tools.items():
+    cut = np.diff(features[:, 0, :], n=1, axis=-1)**2/dt
+    cut = np.argmax(cut > threshold, axis=-1)
+
+    n_holes = features.shape[0]
+    n_features = features.shape[1]
+    n_samples = int(T/(1000*dt))
+    sample_idx = cut[:, None] + np.arange(n_samples)[None, :]
+    sample_idx = np.broadcast_to(sample_idx[:, None, :], (n_holes, n_features, n_samples))
+    x = np.take_along_axis(features, sample_idx, axis=-1)
+
+    # Reshape x to (n_samples, n_features)
+    # (holes, features, time) -> (holes, time, features)
+    x = np.transpose(x, (0, 2, 1))
+    x = x.reshape(-1, n_features)
+
+    if entry_material[tool] == 'a':
+        y = np.zeros(x.shape[0], dtype=int)
+    else:
+        y = np.ones(x.shape[0], dtype=int)
+
+    X_tools[tool] = x
+    y_tools[tool] = y
+
+# %%
+# === Fit model: logistic regression ===
+tools_train = [3, 4, 5]
+
+X = np.vstack([X_tools[tool] for tool in tools_train])
+y = np.hstack([y_tools[tool] for tool in tools_train])
+sc = StandardScaler()
+X = sc.fit_transform(X)
+
+data = {
+    'N': X.shape[0],
+    'K': X.shape[1],
+    'X': X,
+    'y': y,
+}
+
+fmodel = Path('src/logit.stan')
+stan_model = cmdstanpy.CmdStanModel(stan_file=fmodel)
+
+mode_fit = stan_model.optimize(
+    data=data,
+    jacobian=True,
+)
+fit_model = stan_model.laplace_sample(
+    data=data,
+    mode=mode_fit,
+    draws=500,
+    jacobian=True,
+)
+
+# %%
+# === Plot posterior mode (training set) ===
+beta = mode_fit.stan_variable('beta')
+bias = mode_fit.stan_variable('bias')
+
+X_proj = beta@X.T + bias
+sigmoid = scipy.special.expit
+fig, axs = plt.subplots(ncols=1)
+
+# Plot histogram of projections for each class
+axs.hist(X_proj[y == 0], bins=40, label='Aluminium')
+axs.hist(X_proj[y == 1], bins=40, label='CPRF', alpha=0.5)
+axs.legend()
+axs.set_xlabel('Projection onto SVM coefficients')
+
+print('Coefficients:', beta/np.linalg.norm(beta))
+
+plt.show()
+
+# %%
+# === Plot test of model ===
+draws = fit_model.draws_xr().drop_vars('trans')
+beta = draws['beta'].to_numpy()
+bias = draws['bias'].to_numpy()
+del draws
+
+test_tool = np.setdiff1d(tools, tools_train)[0]
+fig, axs = plt.subplots(ncols=2, nrows=2, figsize=(10, 8))
+
+# Plot probability at transition
+# -------------------------------
+X_test = sc.transform(X_tools[test_tool])
+sigmoid = scipy.special.expit
+X_proj = np.mean(
+    sigmoid(X_test @ beta.T + bias[None, :]),
+    axis=1,
+)
+
+material = entry_material[test_tool]
+
+axs[0, 0].set_title('Transition - ' + material)
+# Plot histogram of projections for each class
+axs[0, 0].hist(X_proj, bins=40, label=material)
+# Plot y-axis in log scale
+# axs[0, 0].set_yscale('log')
+axs[0, 0].legend()
+axs[0, 0].set_xlabel('Probability of CPRF')
+
+
+# Plot probability at transition
+# ------------------------------
+fdata = features_tools[test_tool]
+fc = (np.diff(fdata[:, 0, :], n=1, axis=-1))**2/dt
+
+# Find first index where fc > delta
+id_change = np.argmax(fc > threshold, axis=-1)
+delay = int(50/(1000*dt)) # 50 ms delay
+X_test = np.take_along_axis(fdata[:,:,:], id_change[:, None, None] + delay, axis=-1)[..., 0]
+X_test = sc.transform(X_test)
+y_pred = np.mean(
+    sigmoid(X_test @ beta.T + bias[None, :]),
+    axis=1
+)
+
+axs[1, 0].set_title('50 ms into the transition - ' + material)
+axs[1, 0].hist(y_pred, bins=40)
+axs[1, 0].set_xlabel('Probability of CPRF')
+
+
+# Plot probability in time
+# ------------------------
+hole = 83
+start, end = id_change[hole], id_change[hole]+int(210/(1000*dt))
+fdata = features_tools[test_tool][hole, :, start:end]
+nf, nt = fdata[:, :].shape
+fdata = sc.transform(fdata[:, :].T)
+y_pred = np.mean(
+    sigmoid(fdata @ beta.T + bias[None, :]),
+    axis=1
+)
+axt = axs[0, 1].twinx()
+
+axs[0, 1].set_title(f'Probability in time: hole {hole}')
+axs[0, 1].plot(
+    np.arange(nt)*dt,
+    y_pred,
+)
+axt.plot(
+    np.arange(nt)*dt,
+    features_tools[test_tool][hole, 0, start:end],
+    color='k',
+    alpha=0.5,
+)
+axs[0, 1].set_ylabel('Probability of CPRF')
+axs[0, 1].set_xlabel('Time (s)')
+axt.set_yticks([])
+
+# Increase space between subplots
+fig.subplots_adjust(wspace=0.2, hspace=0.3)
+
+fig.show()
+
+
+# %%
+fig, axs = plt.subplots()
+for hole in range(5, data_tools[5].shape[0], 10):
+    start = cut[hole]
+    end = start + int(T/(1000*dt))
+    line_data, = axs.plot(
+        np.arange(int(T/(1000*dt))) * dt,
+        data_tools[5][hole, start:end],
+        linestyle='-',
+        # label=f'Hole {hole}',
+        alpha=0.1
+    )
+    axs.plot(
+        np.arange(int(T/(1000*dt))-1) * dt,
+        np.diff(features_tools[5][hole, 0, start:end], n=1)**2/dt,
+        color=line_data.get_color(),
+        linestyle='--',
+        label=f'Hole {hole}'
+    )
+axs.legend()
+
+fig.show()
+
+# %%
+fig, axs = plt.subplots()
+
+hole = 0
+max_delay = 1310 // (5*4)
+ns = data_tools[3].shape[-1]
+axs.plot(
+    np.arange(ns-max_delay) * dt,
+    data_tools[3][hole, max_delay:])
+axs.plot(
+    np.arange(ns-max_delay) * dt,
+    features_tools[3][hole, 0, :])
+axs.plot(
+    np.arange(ns-max_delay-1) * dt,
+    np.diff(features_tools[3][hole, 0, :], n=1)**2/dt)
+
+cut = np.diff(features_tools[3][hole, 0, :], n=1)**2/dt
+cut = np.argmax(cut > 1.)
+
+# Draw vertical line at cut
+axs.axvline(cut*dt, color='k', linestyle='--', linewidth=1.2, label='cut')
+
+fig.show()
+
+# %%
+
+
+
+
+## Old easy test
 # %%
 # ==== Synthetic 2D dataset (balanced, easy linear separation) ====
 def make_gaussian_mixture_2d(
@@ -124,616 +376,6 @@ plt.plot(theta_vals, [lk(100., theta, 0.0, (X_syn, y_syn)) for theta in theta_va
 plt.xlabel('theta (rad)')
 plt.ylabel('lk')
 plt.grid(alpha=0.2)
-plt.show()
-
-# %%
-ptrn = re.compile(
-    r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P\d+_C(?P<col>\d+)')
-
-folder = os.path.join('data', 'raw')
-def get_files(sensor:str, tool:int, col:int = None):
-    file = os.listdir(folder)
-    file = [f for f in file if ptrn.match(f)]
-    file = [f for f in file if ptrn.match(f).group('sensor') == sensor]
-    file = [f for f in file if ptrn.match(f).group('tool') == str(tool)]
-    if col is not None:
-        file = [f for f in file if ptrn.match(f).group('col') == str(col)]
-    else:
-        file = sorted(file, key = lambda f: int(ptrn.match(f).group('col')))
-    return file
-
-
-# This function assumes that the files come sorted. <- solved
-def clean_data(files : str|list[str], features: list[str]):
-    if isinstance(files, str):
-        files = [files]
-        files = sorted(files, key = lambda f: int(ptrn.match(f).group('col')))
-
-    # Get metadata in data/preprocessed/segmentation.json
-    segs_dir = os.path.join('data', 'preprocessed')
-    with open(os.path.join(segs_dir, 'segmentation.json'), 'r') as sf:
-        segs = json.load(sf)
-
-    f = files[0]
-    df = pd.read_csv(os.path.join(folder, f))
-    df = df[['t', features[0]]]
-    dt = df.loc[1, 't'] - df.loc[0, 't']
-    segs_f = segs[f]
-    Ii = segs_f['init_times'][0], segs_f['end_times'][0]
-    ns = df.loc[(df['t']>Ii[0]) & (df['t']<Ii[1])].shape[0]
-
-    data = []
-    for f in files:
-        df = pd.read_csv(
-            os.path.join(folder, f))
-        df = df[['t'] + features]
-        segs_f = segs[f]
-
-        holes = []
-        for ti in segs_f['init_times']:
-            seg = df.loc[df['t']>ti, features].values[:ns]
-            holes.append(seg)
-        holes = np.array(holes)
-        data.append(holes)
-    data = np.concatenate(data, axis=0)
-
-    data = np.transpose(data, (0, 2, 1))
-
-  
-    return data, dt
-
-# %%
-# ==== Test segmentation ====
-data_file = get_files('Kistler', 3)
-features = ['Fz']
-data, dt = clean_data(data_file, features)
-
-# t = np.arange(data.shape[2]) * dt
-# for h in range(data.shape[0]):
-#     plt.plot(t, data[h, 3, :], alpha=0.2)
-
-# plt.show()
-
-# %%
-# ==== Design filter: part I ====
-wp = [155, 165]
-ws = [151, 175]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='ba',
-    fs=1/dt,
-)
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-w, h = scipy.signal.freqz(*system, worN=2**12, fs=1/dt)
-axs.plot(w, np.abs(h))
-axs.set_ylabel('Magnitude', color='b')
-
-w, gd = scipy.signal.group_delay(system, w=2**11, fs=1/dt)
-axst.plot(w, gd, 'r')
-axst.set_ylabel('Group delay (samples)', color='r')
-
-axs.set_xlim(30, 50)
-
-plt.show()
-
-# %%
-# ==== Design filter: part II ====
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-x = np.zeros(2**13)
-L = 1
-x[:L] = 1/(L*dt)
-fx = scipy.signal.sosfilt(system, x)
-
-fig, axs = plt.subplots(ncols=1)
-
-# ax.plot(x, label='Original')
-axs.plot(fx[1:], label='Filtered')
-axs.legend()
-axs.set_xlim(0, None)
-
-plt.show()
-
-
-# %%
-# ==== Filter data ====
-wp = 10
-ws = 40
-gpass = 1
-gstop = 30
-ftype = 'cheby1'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-axs.plot(data[0, 0, :], label='Original')
-axs.plot(fdata[0, 0, :], label='Filtered')
-axs.legend()
-
-axst.plot(np.diff(fdata[0, 0, :], n=1)**2, 'r', label='d Filtered')
-axst.legend()
-
-plt.show()
-
-# %%
-# ===== Frequency: 145 Hz =====
-wp = [136, 145]
-ws = [125, 149]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-delay = 344 // (5*4)
-fdata = fdata[..., delay:] + 1j*fdata[..., :-delay]
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-hole = 150
-axst.plot(
-    data[hole, 0, delay:], label='Original', color='b', alpha=0.3)
-axs.plot(
-    np.abs(fdata[hole, 0, :]), label='Filtered', color='r')
-axst.set_ylabel('Original', color='b')
-axs.set_ylabel('Filtered', color='r')
-
-plt.show()
-
-# %%
-# ===== Frequency: 155 Hz =====
-wp = [155, 165]
-ws = [151, 175]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-delay = 327 // (5*4)
-fdata = fdata[..., delay:] + 1j*fdata[..., :-delay]
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-hole = 150
-axst.plot(
-    data[hole, 0, delay:], label='Original', color='b', alpha=0.3)
-axs.plot(
-    np.abs(fdata[hole, 0, :]), label='Filtered', color='r')
-axst.set_ylabel('Original', color='b')
-axs.set_ylabel('Filtered', color='r')
-
-plt.show()
-
-# %%
-# ===== Frequency: 40 Hz =====
-wp = [35, 45]
-ws = [30, 50]
-gpass = 1
-gstop = 30
-ftype = 'ellip'
-system = scipy.signal.iirdesign(
-    wp=wp,
-    ws=ws,
-    gpass=gpass,
-    gstop=gstop,
-    ftype=ftype,
-    analog=False,
-    output='sos',
-    fs=1/dt,
-)
-
-fdata = scipy.signal.sosfilt(system, data)
-delay = 1310//(4*5)
-fdata = fdata[..., delay:] + 1j*fdata[..., :-delay]
-
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-hole = 150
-axst.plot(
-    data[hole, 0, delay:], label='Original', color='b', alpha=0.3)
-axs.plot(
-    np.abs(fdata[hole, 0, :]), label='Filtered', color='r')
-axst.set_ylabel('Original', color='b')
-axs.set_ylabel('Filtered', color='r')
-
-plt.show()
-
-# %%
-
-# 1. Choose a built-in discrete wavelet
-wavelet = pywt.Wavelet('db3')
-
-# 2. Compute the scaling function (phi) and mother wavelet (psi) at refinement level 5
-phi, psi, x = wavelet.wavefun(level=5)
-
-# 3. Plotting
-fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
-
-ax1.plot(x, phi, 'b')
-ax1.set_title('Scaling Function (phi)')
-
-ax2.plot(x, psi, 'r')
-ax2.set_title('Wavelet Function (psi)')
-
-plt.show()
-
-# %%
-w = pywt.Wavelet('db2')
-level = 9
-coeffs = pywt.wavedec(data, w, level=level, axis=0)
-
-# %%
-fig, axs = plt.subplots()
-k = 0
-axs.set_title(f'Level {k}/{level}')
-axs.plot(
-    coeffs[k][:, 2:],
-    # label=['x', 'y'],
-)
-axs.legend()
-plt.show()
-
-# %%
-# === Plots ====
-# Time series
-plt.plot(
-    data[0, 0],
-    # label=['x', 'y', 'z'],
-)
-plt.legend()
-plt.show()
-
-
-# Frequency spectrum
-id_holes = np.arange(2, 151, 30)
-fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True)
-# ni, nf = int(24e3), int(30e3)
-ni, nf = int(19e3), int(23e3)
-freqs = np.fft.rfftfreq(nf-ni, dt)
-axs[0].plot(
-    freqs/1000,
-    np.abs(np.fft.rfft(data[id_holes, 0, ni:nf], axis=1)).T,
-    label=id_holes,
-    # label=['x', 'y', 'z']
-)
-# ni, nf = int(34e3), int(42e3)
-ni, nf = int(32e3), int(36e3)
-freqs = np.fft.rfftfreq(nf-ni, dt)
-axs[1].plot(
-    freqs/1000,
-    np.abs(np.fft.rfft(data[id_holes, 0, ni:nf], axis=1)).T,
-    label=id_holes,
-    # label=['x', 'y', 'z']
-)
-axs[1].set_xlabel('Frequency (kHz)')
-# Log scale in y
-# axs.set_yscale('log')
-axs[0].legend()
-axs[1].legend()
-axs[1].set_xlim(0, None)
-axs[1].set_ylim(0, None)
-plt.show()
-
-
-# Spectrogram
-nperseg = 512
-noverlap = nperseg//2 + nperseg//4 + nperseg//8
-f, t, Sxx = scipy.signal.spectrogram(
-    data[140, 2],
-    fs=1/dt,
-    window=('tukey', 0.25),
-    nperseg=nperseg,
-    noverlap=noverlap,
-    axis=0,
-    mode='psd',
-)
-plt.pcolormesh(
-    t, f/1000, np.log2(Sxx), shading='gouraud')
-plt.ylabel('Frequency [kHz]')
-plt.xlabel('Time [s]')
-plt.show()
-
-
-
-# %%
-# ==== Plot windows ====
-win = scipy.signal.get_window(('tukey', 0.25), Nx=1024)
-plt.plot(win)
-plt.show()
-
-# %%
-numtaps = 2**10+1
-cutoff = 20
-b = scipy.signal.firls(
-    numtaps=numtaps,
-    bands=[0, 0.6*cutoff, 1.4*cutoff, 0.5/dt],
-    desired=[1, 1, 0, 0],
-    fs=1/dt,
-)
-w, h = scipy.signal.freqz(
-    b, 1, worN=np.linspace(0, 4*cutoff, 512), fs=1/dt)
-plt.plot(w, np.abs(h))
-plt.show()
-
-# %%
-# ==== Frequency filter (design) ====
-cutoff = np.array([590, 610])
-numtaps = 2**9
-b = scipy.signal.firwin(
-    numtaps=numtaps,
-    # width=0.1*cutoff,
-    cutoff=cutoff,
-    window=('kaiser', 5.),
-    pass_zero=False,
-    fs=1/dt,
-)
-w, h = scipy.signal.freqz(
-    b, 1, worN=np.linspace(0, 4*cutoff, 512), fs=1/dt)
-plt.plot(w, np.abs(h))
-plt.show()
-
-
-# %%
-hole = 2
-data_filt = scipy.signal.lfilter(
-    b, [1], data, axis=1)
-plt.plot(data[hole], label='Original', alpha=0.5)
-# plt.plot(
-#     (np.diff(data_filt[hole, numtaps//2:], n=1))**2/dt,
-#     label='diff. Filtered')
-plt.plot(
-    (data_filt[hole, numtaps//2:])**2,
-    label='Filtered')
-plt.legend()
-plt.show()
-
-
-# %%
-
-
-
-# %%
-# === Old stuff ====
-# # %%
-# fig, axs = plt.subplots()
-
-# nrm = np.linalg.norm(np.diff(coeffs, n=1), ord=3)
-# axs.plot(
-#     (np.diff(coeffs, n=1)/nrm)**3,
-# )
-# axs.scatter(peaks, x[peaks], color='red')
-# # axs.legend()
-# plt.show()
-
-# # %%
-# fig, axs = plt.subplots()
-
-# axs.plot(
-#     np.arange(df['Fz'].shape[0])*dt,
-#     df['Fz'],
-# )
-# axs.scatter(peaks*rat_dt*dt, np.zeros_like(peaks), color='red')
-# # axs.legend()
-# plt.show()
-
-# # %%
-# fig, axs = plt.subplots()
-
-# axs.plot(
-#     np.arange(df['Fz'].shape[0])*dt,
-#     df['Fz'],
-#     alpha=0.5,
-# )
-# axs.scatter(init_times, np.zeros_like(init_times), color='red')
-# axs.scatter(last_times, np.zeros_like(last_times), color='green')
-# # axs.legend()
-# plt.show()
-
-# ==== OTHER STUFF ====
-# %%
-stan_model.sample(
-    data=data,
-    iter_warmup=1000,
-    iter_sampling=1000,
-    output_dir=os.path.join('src', 'stan_output'),
-    chains=2,
-)
-
-# %%
-# Get list of samples in the output directory
-output_dir = os.path.join('src', 'stan_output')
-model = cmdstanpy.from_csv(output_dir)
-
-# Load the samples into an ArviZ DataTree
-idata = az.from_cmdstanpy(model)
-
-# %%
-beta = az.extract(idata, var_names=['beta', 'bias'], num_samples=100)
-beta_ = beta['beta'].to_numpy()
-bias_ = beta['bias'].to_numpy()
-del beta
-
-X_proj = np.mean(X@beta_ + bias_, axis=1)
-sigmoid = scipy.special.expit
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-# Plot histogram of projections for each class
-axs.hist(X_proj[y == 0], bins=30, label='Aluminum')
-axs.hist(X_proj[y == 1], bins=30, label='CPRF')
-
-axs.legend()
-axs.set_xlabel('Projection onto SVM coefficients')
-plt.show()
-
-# %%
-az.plot_pair(
-    idata,
-    var_names=['beta', 'trans'],
-    coords={'beta_dim_0': [3, 4, 5]},
-    visuals={'divergence': True},
-)
-plt.show()
-
-# %%
-model = LinearSVC(
-    C=1.,
-    fit_intercept=True,
-)
-model.fit(X, y)
-
-# %%
-coefs = model.coef_[0]
-# Project X to coefs
-X_proj = X @ coefs
-
-# Plot histogram of projections for each class
-plt.hist(
-    X_proj[y == 0], bins=30,
-    label='Aluminum', alpha=0.5)
-plt.hist(
-    X_proj[y == 1], bins=30,
-    label='CPRF', alpha=0.5)
-plt.legend()
-plt.xlabel('Projection onto SVM coefficients')
-plt.show()
-
-# %%
-# === Plot projection in time ===
-# Project ft_data to coefs
-nh, nf, nt = ft_data.shape
-ft_data_ = sc.transform(ft_data.transpose(0, 2, 1).reshape(-1, nf))
-ft_data_ = ft_data_.reshape(nh, nt, nf).transpose(0, 2, 1)
-ft_data_proj = np.einsum('ijk,j->ik', ft_data_, coefs)
-
-h = 114
-plt.plot(ft_data_proj[h].T, label='svc')
-plt.plot((3e1)*np.diff(ft_data[h, 0], n=1)**2+0.12, label='mean')
-plt.xlabel('Time samples')
-plt.ylabel('Projection onto SVM coefficients')
-plt.legend()
-plt.show()
-
-# %%
-# === Plot features ===
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
-
-tool = 5
-h = np.array([103])
-axs.plot(ft_data_tools[tool][h, 0].T, label='ft 0', color='b')
-axst.plot(ft_data_tools[tool][h, 2].T, label='ft 1', color='r')
-axs.set_ylabel('ft 0', color='b')
-axst.set_ylabel('ft 1', color='r')
-# axs.legend()
-axs.set_xlim(0, None)
-plt.show()
-
-# %%
-# === Plots ====
-tool = 2
-h = np.arange(0, 150, 30)
-# Time series
-plt.plot(
-    data_tools[tool][h].T,
-    # label=['x', 'y', 'z'],
-)
-plt.legend()
-plt.show()
-
-# %%
-# Frequency spectrum
-tool = 5
-id_holes = np.array([1])
-fig, axs = plt.subplots(nrows=2, sharex=True, sharey=True)
-
-ni, nf = helper.cuts_[(tool, 'a')]
-axs[0].set_title('Aluminum')
-freqs = np.fft.rfftfreq(nf-ni, dt)
-axs[0].plot(
-    freqs/1000,
-    np.abs(np.fft.rfft(data_tools[tool][id_holes, ni:nf], axis=1)).T,
-    label=id_holes,
-    # label=['x', 'y', 'z']
-)
-
-axs[1].set_title('CPRF')
-ni, nf = helper.cuts_[(tool, 'c')]
-freqs = np.fft.rfftfreq(nf-ni, dt)
-axs[1].plot(
-    freqs/1000,
-    np.abs(np.fft.rfft(data_tools[tool][id_holes, ni:nf], axis=1)).T,
-    label=id_holes,
-    # label=['x', 'y', 'z']
-)
-axs[1].set_xlabel('Frequency (kHz)')
-# Log scale in y
-# axs.set_yscale('log')
-axs[0].legend()
-axs[1].legend()
-axs[1].set_xlim(0, None)
-axs[1].set_ylim(0, None)
-plt.show()
-
-# %%
-# Plot inverse gamma distribution
-x = np.linspace(0, 2, 500)
-y = scipy.stats.invgamma.pdf(x, a=1.5, scale=0.5)
-plt.plot(x, y)
 plt.show()
 
 # %%
