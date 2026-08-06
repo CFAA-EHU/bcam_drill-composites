@@ -128,9 +128,9 @@ def get_features(
                 system, data_tool, axis=-1)
             if i > 0:
                 fdata = fdata[..., max_delay:] + 1j*fdata[..., max_delay-delays_[i]:-delays_[i]]
+                fdata = np.abs(fdata)
             else:
                 fdata = fdata[..., max_delay:]
-            fdata = np.abs(fdata)
             features[:, i, :] = fdata
         features_tools[tool] = features
     
@@ -205,7 +205,7 @@ def get_stable_features(
                 y = np.zeros((x.shape[0], x.shape[1]), dtype=int)
             else:
                 y = np.ones((x.shape[0], x.shape[1]), dtype=int)
-        
+
         X_tools[tool] = X
         y_tools[tool] = y
     return X_tools, y_tools
