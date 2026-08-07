@@ -50,7 +50,7 @@ features_tools = helper.get_features(
 )
 # %%
 threshold = 1.
-T = 50 # ms
+T = 10 # ms
 
 X_tools, y_tools = {}, {}
 for tool, features in features_tools.items():
@@ -163,7 +163,7 @@ fc = (np.diff(fdata[:, 0, :], n=1, axis=-1))**2/dt
 
 # Find first index where fc > delta
 id_change = np.argmax(fc > threshold, axis=-1)
-delay = int(50/(1000*dt)) # 50 ms delay
+delay = int(10/(1000*dt)) # 50 ms delay
 X_test = np.take_along_axis(fdata[:,:,:], id_change[:, None, None] + delay, axis=-1)[..., 0]
 X_test = sc.transform(X_test)
 y_pred = np.mean(
