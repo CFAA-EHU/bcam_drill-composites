@@ -16,7 +16,7 @@ transformed parameters {
 
 model {
     // Priors
-    beta ~ normal(0, 1);
+    beta ~ normal(0, 5);
     trans ~ normal(0, 1);
 
     // Likelihood

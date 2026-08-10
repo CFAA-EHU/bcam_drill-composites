@@ -54,10 +54,10 @@ features_tools = helper.get_features(
 threshold = 1.
 
 windows_ms = [
-    (0, 15),
-    (15, 120),
-    (120, 187),
-    (187, 210)
+    (0, 50),
+    (50, 120),
+    (120, 160),
+    (160, 220)
 ]
 X_tools, y_tools = {}, {}
 
@@ -139,6 +139,7 @@ for window in windows_ms:
     mode_fit = stan_model.optimize(
         data=data,
         jacobian=True,
+        algorithm="bfgs",
     )
 
     fit_model = stan_model.laplace_sample(
@@ -212,65 +213,124 @@ for window in windows_ms:
 from scipy.special import expit
 
 test_tool = np.setdiff1d(tools, tools_train)[0]
-hole = 83
+hole = 12
 
 features = features_tools[test_tool][hole]
+cut_signal = np.diff(features[0])**2 / dt
+cut = np.argmax(cut_signal > threshold)
 
-# Inicio del mecanizado
-cut = np.diff(features[0])**2 / dt
-cut = np.argmax(cut > threshold)
 
 n_samples = features.shape[1]
 prob = np.zeros(n_samples)
 
-# Límites de cada ventana en muestras
-limits = [
-    cut + int(15/(1000*dt)),
-    cut + int(120/(1000*dt)),
-    cut + int(187/(1000*dt)),
-    cut + int(210/(1000*dt)),
-]
+segments = []
+first_window = windows_ms[0]
 
-# Índices de toda la señal
-segments = [
-    (0, limits[0], (0,15)),
-    (limits[0], limits[1], (15,120)),
-    (limits[1], limits[2], (120,187)),
-    (limits[2], n_samples, (187,210)),
-]
+segments.append((
+    0,
+    cut + int(first_window[1] / (1000 * dt)),
+    first_window
+))
+
+# Ventanas intermedias
+for i in range(1, len(windows_ms)):
+
+    prev_window = windows_ms[i - 1]
+    current_window = windows_ms[i]
+
+    start = cut + int(prev_window[1] / (1000 * dt))
+    end = cut + int(current_window[1] / (1000 * dt))
+
+    segments.append((
+        start,
+        end,
+        current_window
+    ))
+
+# Extender la última ventana hasta el final de la señal
+segments[-1] = (
+    segments[-1][0],
+    n_samples,
+    windows_ms[-1]
+)
 
 for start, end, window in segments:
 
+    start = max(0, start)
+    end = min(n_samples, end)
+
+    if end <= start:
+        continue
+
     X = features[:, start:end].T
+
     X = scalers[window].transform(X)
 
     prob[start:end] = expit(
-        X @ beta_mean[window] + bias_mean[window]
+        X @ beta_mean[window]
+        + bias_mean[window]
     )
+
 
 time = np.arange(n_samples) * dt * 1000
 
-# === Plot ====
-fig, ax1 = plt.subplots(figsize=(12,4))
+# Plot
+fig, ax1 = plt.subplots(figsize=(14, 5))
 
-ax1.plot(time, prob, lw=2, color = 'red')
-ax1.set_ylabel("Prob")
-ax1.set_ylim(0,1.05)
+ax1.plot(
+    time,
+    prob,
+    color='red',
+    lw=2,
+    label='Predicted probability'
+)
 
+ax1.set_ylabel('Probability')
+ax1.set_xlabel('Time [ms]')
+ax1.set_ylim(0, 1.05)
+
+# Señal original
 ax2 = ax1.twinx()
-ax2.plot(time, features[0], alpha=0.5)
-ax2.set_ylabel("Feat 0")
+
+ax2.plot(
+    time,
+    features[0],
+    color='steelblue',
+    alpha=0.5,
+    label='Feature 0'
+)
+
+ax2.set_ylabel('Feature 0')
 
 # Inicio del mecanizado
-ax1.axvline(cut*dt*1000, ls="--", c="k")
+ax1.axvline(
+    cut * dt * 1000,
+    ls='--',
+    c='black',
+    lw=1.5,
+    label='Cut start'
+)
 
-# Cambios de modelo
-for x in limits[:-1]:
-    ax1.axvline(x*dt*1000, ls=":", c="gray")
+# Límites de ventanas
+for start_ms, _ in windows_ms[1:]:
 
+    xpos = cut + int(start_ms / (1000 * dt))
+
+    ax1.axvline(
+        xpos * dt * 1000,
+        ls=':',
+        c='gray'
+    )
+
+plt.title(
+    f"Tool {test_tool} - Hole {hole}"
+)
+
+plt.tight_layout()
 plt.show()
 
 # %%
+
 # Tiempo relativo al inicio del mecanizado
 time_rel = time - cut * dt * 1000
 
@@ -283,7 +343,7 @@ fig, ax1 = plt.subplots(figsize=(12,5))
 ax1.plot(time_rel[mask], prob[mask], lw=2, color='C0')
 ax1.set_xlabel("Tiempo desde inicio del mecanizado (ms)")
 ax1.set_ylabel("Probabilidad")
-ax1.set_ylim(0, 1)
+ax1.set_ylim(-0.05, 1.05)
 ax1.grid(alpha=0.3)
 
 # Señal Fz
@@ -291,9 +351,15 @@ ax2 = ax1.twinx()
 ax2.plot(time_rel[mask], features[0][mask], '--', color='C1', alpha=0.7)
 ax2.set_ylabel("Feature 0")
 
-# Líneas de cambio de modelo
-for x in [15, 120, 187, 210]:
-    ax1.axvline(x, color='k', ls=':', alpha=0.5)
+# Límites entre ventanas (automático)
+for start_ms, _ in windows_ms[1:]:
+    ax1.axvline(
+        start_ms,
+        color='k',
+        ls=':',
+        alpha=0.5
+    )
+
 
 plt.tight_layout()
 plt.show()
@@ -340,7 +406,7 @@ for ax, window in zip(axs, windows_ms):
         label="CFRP"
     )
 
-    ax.set_title(f"{window[0]}–{window[1]} ms")
+    ax.set_title(f"{window[0]}-{window[1]} ms")
     ax.axvline(0, color="k", ls="--", alpha=0.5)
 
 axs[0].legend()
@@ -352,3 +418,411 @@ plt.tight_layout()
 plt.show()
 
 # %%
+# New model with recursive priors
+# Data per window
+X_windows = []
+y_windows = []
+
+for window in windows_ms:
+
+    X_window = np.vstack([
+        X_tools[tool][window]
+        for tool in tools_train
+    ])
+
+    y_window = np.concatenate([
+        np.full(
+            X_tools[tool][window].shape[0],
+            y_tools[tool],
+            dtype=int
+        )
+        for tool in tools_train
+    ])
+
+    X_windows.append(X_window)
+    y_windows.append(y_window)
+
+
+# Scaling
+
+scaler = StandardScaler()
+
+X_all = np.vstack(X_windows)
+
+scaler.fit(X_all)
+
+X_windows = [
+    scaler.transform(X_window)
+    for X_window in X_windows
+]
+
+K = X_windows[0].shape[1]
+
+beta_mu = np.zeros(K)
+beta_sigma = np.full(K, 5.0)
+
+
+# %%
+
+fmodel = Path("src/logit_dyn.stan")
+stan_model = cmdstanpy.CmdStanModel(stan_file=fmodel)
+
+models = {}
+
+inflation = 2
+tau = 0.0
+
+for w_idx, (X_window, y_window) in enumerate(
+    zip(X_windows, y_windows)
+):
+
+    data = {
+        "N": X_window.shape[0],
+        "K": X_window.shape[1],
+        "X": X_window,
+        "y": y_window,
+        "beta_mu": beta_mu,
+        "beta_sigma": beta_sigma,
+    }
+
+    print(f"Fitting window {w_idx + 1}/{len(X_windows)}")
+
+    mode_fit = stan_model.optimize(
+    data=data,
+    jacobian=True)
+
+    fit_model = stan_model.laplace_sample(
+        data=data,
+        mode=mode_fit,
+        draws=200,
+        jacobian=True,
+    )
+
+    models[w_idx] = fit_model
+
+ 
+    # Posterior -> prior next window
+  
+
+    beta_draws = fit_model.stan_variable("beta")
+    beta_mu = beta_draws.mean(axis=0)
+    beta_sd = beta_draws.std(
+        axis=0,
+        ddof=1
+    )
+
+    beta_sigma = inflation * beta_sd
+#%%
+# Posterior plot for betas
+beta = np.stack([
+    fit.stan_variable("beta")
+    for fit in models.values()
+])
+
+n_windows, n_draws, n_features = beta.shape
+
+# Plot
+fig, axs = plt.subplots(
+    n_windows,
+    n_features,
+    figsize=(3 * n_features, 2.8 * n_windows),
+    squeeze=False,
+    sharex=False,
+)
+
+for r, window in enumerate(windows_ms):
+
+    for c in range(n_features):
+
+        ax = axs[r, c]
+
+        # Draws for beta_c in current window
+        beta_wc = beta[r, :, c]
+
+        mean = np.mean(beta_wc)
+
+        q_low, q_high = np.quantile(
+            beta_wc,
+            [0.025, 0.975]
+        )
+
+        ax.hist(
+            beta_wc,
+            bins=30,
+            density=True,
+            alpha=0.7
+        )
+
+        ax.axvline(
+            mean,
+            color="r",
+            linestyle="--",
+            label="Mean"
+        )
+
+        ax.axvline(
+            q_low,
+            color="k",
+            linestyle=":"
+        )
+
+        ax.axvline(
+            q_high,
+            color="k",
+            linestyle=":"
+        )
+
+        if r == 0:
+            ax.set_title(
+                rf"$\beta_{{{c}}}$"
+            )
+
+        if c == 0:
+            ax.set_ylabel(
+                f"Window {window}"
+            )
+
+        if r == n_windows - 1:
+            ax.set_xlabel("Coefficient value")
+
+plt.tight_layout()
+plt.show()
+
+
+# %%
+
+# Histogram plots per window
+
+
+tool = np.setdiff1d(tools, tools_train)[0]
+
+fig, axs = plt.subplots(
+    2,
+    2,
+    figsize=(10, 8),
+    sharex=True,
+    sharey=True
+)
+
+axs = axs.ravel()
+
+for r, (ax, window) in enumerate(zip(axs, windows_ms)):
+
+    # Posterior draws for this window
+
+    fit = models[r]
+
+    beta_draws = fit.stan_variable("beta")
+    bias_draws = fit.stan_variable("bias")
+
+    # Posterior mean
+    beta = beta_draws.mean(axis=0)
+    bias = bias_draws.mean()
+
+  
+    # Training data for this window
+    X = np.vstack([
+        X_tools[tool][window]
+        for tool in tools_train
+    ])
+
+    y = np.concatenate([
+        np.full(
+            X_tools[tool][window].shape[0],
+            y_tools[tool],
+            dtype=int
+        )
+        for tool in tools_train
+    ])
+
+    # Same scaler used during model fitting
+    X = scaler.transform(X)
+
+    # Projection
+   
+
+    X_proj = X @ beta + bias
+
+    # Histograms
+    ax.hist(
+        X_proj[y == 0],
+        bins=40,
+        density=True,
+        alpha=0.7,
+        label="Aluminium"
+    )
+
+    ax.hist(
+        X_proj[y == 1],
+        bins=40,
+        density=True,
+        alpha=0.7,
+        label="CFRP"
+    )
+
+    ax.set_title(
+        f"{window[0]}-{window[1]} ms"
+    )
+
+# Legend
+axs[0].legend()
+
+fig.supxlabel("Projection")
+fig.supylabel("Density")
+
+plt.tight_layout()
+plt.show()
+
+# %%
+# Probability for test tool and hole on time
+from scipy.special import expit
+
+# Test tool and hole
+test_tool = np.setdiff1d(tools, tools_train)[0]
+hole = 145
+features = features_tools[test_tool][hole]
+n_samples = features.shape[1]
+
+# Detect start of cutting/change
+cut_signal = np.diff(features[0])**2 / dt
+cut = np.argmax(cut_signal > threshold)
+
+# Define temporal segments
+segments = []
+
+# First window
+first_window = windows_ms[0]
+
+segments.append(
+    (
+        0,
+        cut + int(first_window[1] / (1000 * dt)),
+        0,
+        first_window
+    )
+)
+
+# Intermediate windows
+for i in range(1, len(windows_ms)):
+
+    prev_window = windows_ms[i - 1]
+    current_window = windows_ms[i]
+
+    start = cut + int(
+        prev_window[1] / (1000 * dt)
+    )
+
+    end = cut + int(
+        current_window[1] / (1000 * dt)
+    )
+
+    segments.append(
+        (
+            start,
+            end,
+            i,
+            current_window
+        )
+    )
+
+# Extend last window to end of signal
+segments[-1] = (
+    segments[-1][0],
+    n_samples,
+    segments[-1][2],
+    segments[-1][3]
+)
+
+# Probability array
+prob = np.full(n_samples, np.nan)
+
+# Apply corresponding posterior to each window
+for start, end, window_idx, window in segments:
+
+    start = max(0, start)
+    end = min(n_samples, end)
+
+    if end <= start:
+        continue
+
+    X = features[:, start:end].T
+    X = scaler.transform(X)
+
+    fit = models[window_idx]
+
+    beta_draws = fit.stan_variable("beta")
+    bias_draws = fit.stan_variable("bias")
+
+    beta = beta_draws.mean(axis=0)
+    bias = bias_draws.mean()
+
+    # Logistic probability
+
+    eta = X @ beta + bias
+    prob[start:end] = expit(eta)
+
+# Time
+time = np.arange(n_samples) * dt * 1000
+
+# Plot
+fig, ax1 = plt.subplots(figsize=(14, 5))
+
+# Predicted probability
+ax1.plot(
+    time,
+    prob,
+    color="red",
+    lw=2,
+    label="Predicted probability"
+)
+
+ax1.set_ylabel("Probability")
+ax1.set_xlabel("Time [ms]")
+ax1.set_ylim(0, 1.05)
+
+# Feature
+
+ax2 = ax1.twinx()
+
+ax2.plot(
+    time,
+    features[0],
+    color="steelblue",
+    alpha=0.5,
+    label="Feature 0"
+)
+
+ax2.set_ylabel("Feature 0")
+
+# Change detection
+
+cut_time = cut * dt * 1000
+
+ax1.axvline(
+    cut_time,
+    ls="--",
+    c="black",
+    lw=1.5,
+    label="Cut start"
+)
+
+# Window boundaries
+for start_ms, _ in windows_ms[1:]:
+
+    xpos = cut + int(
+        start_ms / (1000 * dt)
+    )
+
+    ax1.axvline(
+        xpos * dt * 1000,
+        ls=":",
+        c="gray"
+    )
+# Title
+ax1.set_title(
+    f"Tool {test_tool} - Hole {hole}"
+)
+
+plt.tight_layout()
+plt.show()
+

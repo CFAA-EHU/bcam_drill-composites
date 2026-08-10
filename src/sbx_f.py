@@ -50,7 +50,7 @@ features_tools = helper.get_features(
 )
 # %%
 threshold = 1.
-T = 10 # ms
+T = 50 # ms
 
 X_tools, y_tools = {}, {}
 for tool, features in features_tools.items():
@@ -96,15 +96,18 @@ data = {
 fmodel = Path('src/logit.stan')
 stan_model = cmdstanpy.CmdStanModel(stan_file=fmodel)
 
-mode_fit = stan_model.optimize(
+#mode_fit = stan_model.optimize(
+#    data=data,
+#    jacobian=True,
+#)
+fit_model = stan_model.sample(
     data=data,
-    jacobian=True,
-)
-fit_model = stan_model.laplace_sample(
-    data=data,
-    mode=mode_fit,
-    draws=500,
-    jacobian=True,
+    chains = 2,
+    iter_warmup = 500,
+    iter_sampling = 1000,
+    #mode=mode_fit,
+    #draws=500,
+    #jacobian=True,
 )
 
 # %%
