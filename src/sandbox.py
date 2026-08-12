@@ -47,10 +47,8 @@ features_tools = helper.get_features(
     {k: data_tools[k] for k in tools},
     dt
 )
-# %%
-
+#%%
 # Get data for different time sections
-
 threshold = 1.
 
 windows_ms = [
@@ -63,7 +61,7 @@ X_tools, y_tools = {}, {}
 
 for tool, features in features_tools.items():
 
-    # Detectar inicio del corte
+    # Detect start drilling
     cut = np.diff(features[:, 0, :], n=1, axis=-1)**2 / dt
     cut = np.argmax(cut > threshold, axis=-1)
 
@@ -418,7 +416,19 @@ plt.tight_layout()
 plt.show()
 
 # %%
-# New model with recursive priors
+
+# ==== New model with recursive priors====
+
+tools_train = [2, 3, 5]
+threshold = 1.
+
+windows_ms = [
+    (0, 50),
+    (50, 120),
+    (120, 160),
+    (160, 220)
+]
+
 # Data per window
 X_windows = []
 y_windows = []
@@ -458,9 +468,88 @@ X_windows = [
 
 K = X_windows[0].shape[1]
 
-beta_mu = np.zeros(K)
-beta_sigma = np.full(K, 5.0)
+beta_mu = np.full(K, 0)
+beta_sigma = np.full(K, 50)
 
+
+#%%
+# === Stratified Sampling ====
+
+def stratified_sample_windows(
+    X_windows,
+    y_windows,
+    percentage,
+    random_state=123,
+):
+
+    if not 0 < percentage <= 1:
+        raise ValueError(
+            "percentage debe estar entre 0 y 1"
+        )
+
+    rng = np.random.default_rng(random_state)
+
+    X_sampled = []
+    y_sampled = []
+
+    for X, y in zip(X_windows, y_windows):
+
+        indices_selected = []
+
+        # Muestrear cada clase por separado
+        for cls in np.unique(y):
+
+            indices_cls = np.flatnonzero(y == cls)
+
+            n_cls = len(indices_cls)
+
+            n_sample = max(
+                1,
+                int(np.round(n_cls * percentage))
+            )
+
+            selected = rng.choice(
+                indices_cls,
+                size=n_sample,
+                replace=False
+            )
+
+            indices_selected.extend(selected)
+
+        # Mezclar las clases
+        indices_selected = np.array(
+            indices_selected,
+            dtype=int
+        )
+
+        rng.shuffle(indices_selected)
+
+        X_sampled.append(
+            X[indices_selected]
+        )
+
+        y_sampled.append(
+            y[indices_selected]
+        )
+
+    return X_sampled, y_sampled
+
+
+# Sample 10%
+
+sample_percentage = 0.1
+
+X_windows_sampled, y_windows_sampled = (
+    stratified_sample_windows(
+        X_windows,
+        y_windows,
+        percentage=sample_percentage,
+        random_state=123
+    )
+)
+
+X_windows = X_windows_sampled
+y_windows = y_windows_sampled
 
 # %%
 
@@ -469,8 +558,7 @@ stan_model = cmdstanpy.CmdStanModel(stan_file=fmodel)
 
 models = {}
 
-inflation = 2
-tau = 0.0
+inflation = 1
 
 for w_idx, (X_window, y_window) in enumerate(
     zip(X_windows, y_windows)
@@ -487,15 +575,22 @@ for w_idx, (X_window, y_window) in enumerate(
 
     print(f"Fitting window {w_idx + 1}/{len(X_windows)}")
 
-    mode_fit = stan_model.optimize(
-    data=data,
-    jacobian=True)
+    #mode_fit = stan_model.optimize(
+    #data=data,
+    #jacobian=True)
+#
+    #fit_model = stan_model.laplace_sample(
+    #    data=data,
+    #    mode=mode_fit,
+    #    draws=500,
+    #    jacobian=True,
+    #)
 
-    fit_model = stan_model.laplace_sample(
+    fit_model = stan_model.sample(
         data=data,
-        mode=mode_fit,
-        draws=200,
-        jacobian=True,
+        chains=2,
+        iter_warmup=200,
+        iter_sampling=500,
     )
 
     models[w_idx] = fit_model
@@ -513,7 +608,7 @@ for w_idx, (X_window, y_window) in enumerate(
 
     beta_sigma = inflation * beta_sd
 #%%
-# Posterior plot for betas
+# Posterior plot for betas from Laplace approximation
 beta = np.stack([
     fit.stan_variable("beta")
     for fit in models.values()
@@ -592,8 +687,6 @@ plt.show()
 # %%
 
 # Histogram plots per window
-
-
 tool = np.setdiff1d(tools, tools_train)[0]
 
 fig, axs = plt.subplots(
@@ -679,7 +772,7 @@ from scipy.special import expit
 
 # Test tool and hole
 test_tool = np.setdiff1d(tools, tools_train)[0]
-hole = 145
+hole = 140
 features = features_tools[test_tool][hole]
 n_samples = features.shape[1]
 
@@ -826,3 +919,5 @@ ax1.set_title(
 plt.tight_layout()
 plt.show()
 
+
+# %%

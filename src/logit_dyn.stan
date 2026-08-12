@@ -10,16 +10,18 @@ data {
 
 parameters {
     vector[K] beta;
-    real trans;
+    //real trans;
+    real bias;
 }
 
 transformed parameters {
-    real bias = sqrt(dot_self(beta)) * trans;
+    //real bias = sqrt(dot_self(beta)) * trans;
 }
 
 model {
     beta ~ normal(beta_mu, beta_sigma);
-    trans ~ normal(0, 1);
+    //trans ~ normal(0, 1);
+    bias ~ normal(0, 2);
 
     y ~ bernoulli_logit(X * beta + bias);
 }
