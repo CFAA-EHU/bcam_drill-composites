@@ -155,17 +155,8 @@ for ax, hole in zip(axs, holes):
         ax.axvline(x0, color=colors[i], ls=":", lw=1)
         ax.axvline(x1, color=colors[i], ls=":", lw=1)
 
-        # Etiqueta
-        ax.text(
-            (x0 + x1) / 2,
-            .93,
-            f"W{i}",
-            transform=ax.get_xaxis_transform(),
-            ha="center",
-            color=colors[i]
-        )
 
-    ax.set_xlim(cut - 30, cut + 320)
+    ax.set_xlim(cut - 30, cut + 220)
     ax.set_ylabel(f"Hole {hole}")
     ax.grid(alpha=.2)
 
@@ -180,8 +171,8 @@ threshold = 1.
 windows_ms = [
     (0, 20),
     (20, 60),
-    (60, 130),
-    (130, 240)
+    (60, 120),
+    (120, 240)
 ]
 
 X_tools, y_tools = {}, {}
@@ -288,72 +279,10 @@ beta_sigma = np.full(K, 50)
 
 #%%
 # === Stratified Sampling ====
-def stratified_sample_windows(
-    X_windows,
-    y_windows,
-    percentage,
-    random_state=123,
-):
-
-    if not 0 < percentage <= 1:
-        raise ValueError(
-            "percentage debe estar entre 0 y 1"
-        )
-
-    rng = np.random.default_rng(random_state)
-
-    X_sampled = []
-    y_sampled = []
-
-    for X, y in zip(X_windows, y_windows):
-
-        indices_selected = []
-
-        # Muestrear cada clase por separado
-        for cls in np.unique(y):
-
-            indices_cls = np.flatnonzero(y == cls)
-
-            n_cls = len(indices_cls)
-
-            n_sample = max(
-                1,
-                int(np.round(n_cls * percentage))
-            )
-
-            selected = rng.choice(
-                indices_cls,
-                size=n_sample,
-                replace=False
-            )
-
-            indices_selected.extend(selected)
-
-        # Mezclar las clases
-        indices_selected = np.array(
-            indices_selected,
-            dtype=int
-        )
-
-        rng.shuffle(indices_selected)
-
-        X_sampled.append(
-            X[indices_selected]
-        )
-
-        y_sampled.append(
-            y[indices_selected]
-        )
-
-    return X_sampled, y_sampled
-
-
-# Sample 10%
-
 sample_percentage = 0.1
 
 X_windows_sampled, y_windows_sampled = (
-    stratified_sample_windows(
+    helper.stratified_sample_windows(
         X_windows,
         y_windows,
         percentage=sample_percentage,
@@ -401,9 +330,9 @@ for w_idx, (X_window, y_window) in enumerate(
 
     fit_model = stan_model.sample(
         data=data,
-        chains=2,
-        iter_warmup=200,
-        iter_sampling=500,
+        chains=4,
+        iter_warmup=1000,
+        iter_sampling=3000,
     )
 
     models[w_idx] = fit_model
@@ -503,154 +432,127 @@ plt.tight_layout()
 plt.show()
 
 # %%
-# Probability for test tool and hole on time
+import numpy as np
+import matplotlib.pyplot as plt
+import arviz as az
 from scipy.special import expit
 
-# Test tool and hole
+
+# Test signal
 test_tool = np.setdiff1d(tools, tools_train)[0]
 hole = 140
+
 features = features_tools[test_tool][hole]
-n_samples = features.shape[1]
+n = features.shape[1]
+time = np.arange(n) * dt * 1000
 
-# Detect start of cutting/change
-cut_signal = np.diff(features[0])**2 / dt
-cut = np.argmax(cut_signal > threshold)
+# Detect change
+deriv = np.diff(features[0])**2 / dt
+cut = np.flatnonzero(deriv > threshold)[0]
 
-# Define temporal segments
-segments = []
 
-# First window
-first_window = windows_ms[0]
-
-segments.append(
-    (
-        0,
-        cut + int(first_window[1] / (1000 * dt)),
-        0,
-        first_window
-    )
+# Posterior probabilities
+prob_draws = np.full(
+    (models[0].stan_variable("beta").shape[0], n),
+    np.nan
 )
 
-# Intermediate windows
-for i in range(1, len(windows_ms)):
+for i, (w0, w1) in enumerate(windows_ms):
 
-    prev_window = windows_ms[i - 1]
-    current_window = windows_ms[i]
-
-    start = cut + int(
-        prev_window[1] / (1000 * dt)
+    start = cut + int(w0 / (1000 * dt))
+    end = (
+        cut + int(w1 / (1000 * dt))
+        if i < len(windows_ms) - 1
+        else n
     )
 
-    end = cut + int(
-        current_window[1] / (1000 * dt)
-    )
-
-    segments.append(
-        (
-            start,
-            end,
-            i,
-            current_window
-        )
-    )
-
-# Extend last window to end of signal
-segments[-1] = (
-    segments[-1][0],
-    n_samples,
-    segments[-1][2],
-    segments[-1][3]
-)
-
-# Probability array
-prob = np.full(n_samples, np.nan)
-
-# Apply corresponding posterior to each window
-for start, end, window_idx, window in segments:
-
-    start = max(0, start)
-    end = min(n_samples, end)
-
+    start, end = max(cut, start), min(n, end)
     if end <= start:
         continue
 
-    X = features[:, start:end].T
-    X = scaler.transform(X)
+    X = scaler.transform(features[:, start:end].T)
 
-    fit = models[window_idx]
+    beta = models[i].stan_variable("beta")
+    bias = models[i].stan_variable("bias")
 
-    beta_draws = fit.stan_variable("beta")
-    bias_draws = fit.stan_variable("bias")
+    prob_draws[:, start:end] = expit(
+        beta @ X.T + bias[:, None]
+    )
 
-    beta = beta_draws.mean(axis=0)
-    bias = bias_draws.mean()
+# Posterior summary
+prob_mean = np.nanmean(prob_draws, axis=0)
 
-    # Logistic probability
-
-    eta = X @ beta + bias
-    prob[start:end] = expit(eta)
-
-# Time
-time = np.arange(n_samples) * dt * 1000
-
-# Plot
-fig, ax1 = plt.subplots(figsize=(14, 5))
-
-# Predicted probability
-ax1.plot(
-    time,
-    prob,
-    color="red",
-    lw=2,
-    label="Predicted probability"
+hdi = az.hdi(
+    prob_draws[:, cut:],
+    prob=0.95,
+    axis=0
 )
 
-ax1.set_ylabel("Probability")
-ax1.set_xlabel("Time [ms]")
-ax1.set_ylim(0, 1.05)
+hdi_low = np.full(n, np.nan)
+hdi_high = np.full(n, np.nan)
 
-# Feature
+hdi_low[cut:] = hdi[:, 0]
+hdi_high[cut:] = hdi[:, 1]
 
-ax2 = ax1.twinx()
+
+# Plot
+fig, ax = plt.subplots(figsize=(14, 6))
+ax2 = ax.twinx()
+
+ax.fill_between(
+    time, hdi_low, hdi_high,
+    alpha=0.25,
+    label="95% HDI"
+)
+
+ax.plot(
+    time, prob_mean,
+    color="red",
+    lw=2,
+    label="Posterior mean"
+)
 
 ax2.plot(
-    time,
-    features[0],
-    color="steelblue",
-    alpha=0.5,
+    time, features[0],
+    alpha=0.35,
     label="Feature 0"
+)
+
+# Cut
+cut_time = time[cut]
+ax.axvline(
+    cut_time,
+    color="black",
+    ls="--",
+    lw=1.5
+)
+
+# Window boundaries
+for start, end in windows_ms:
+    ax.axvline(
+        cut_time + start,
+        color="gray",
+        ls=":",
+        alpha=0.7
+    )
+ax.axvline(
+    cut_time + windows_ms[-1][1],
+    color="gray",
+    ls=":",
+    alpha=0.7
+)
+
+ax.set(
+    xlabel="Time [ms]",
+    ylabel="Probability",
+    ylim=(0, 1.05),
+    title=f"Tool {test_tool} — Hole {hole}"
 )
 
 ax2.set_ylabel("Feature 0")
 
-# Change detection
-
-cut_time = cut * dt * 1000
-
-ax1.axvline(
-    cut_time,
-    ls="--",
-    c="black",
-    lw=1.5,
-    label="Cut start"
-)
-
-# Window boundaries
-for start_ms, _ in windows_ms[1:]:
-
-    xpos = cut + int(
-        start_ms / (1000 * dt)
-    )
-
-    ax1.axvline(
-        xpos * dt * 1000,
-        ls=":",
-        c="gray"
-    )
-# Title
-ax1.set_title(
-    f"Tool {test_tool} - Hole {hole}"
-)
+ax.grid(alpha=0.2)
+ax.legend(loc="upper left")
 
 plt.tight_layout()
 plt.show()

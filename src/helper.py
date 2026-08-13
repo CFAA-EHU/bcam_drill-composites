@@ -15,7 +15,7 @@ from scipy.stats import randint, uniform, loguniform
 from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import StratifiedKFold, RandomizedSearchCV
+from sklearn.model_selection import GroupKFold, RandomizedSearchCV
 from sklearn.linear_model import LogisticRegression
 from sklearn.svm import SVC
 from sklearn.ensemble import RandomForestClassifier
@@ -614,48 +614,35 @@ def optimize_classifier(
     model_name,
     X,
     y,
-    scoring="neg_log_loss",
-    n_iter=100,
-    splits = 5,
+    groups,
+    n_iter=40,
+    splits=3,
     random_state=123,
     n_jobs=-1,
 ):
 
-    cv = StratifiedKFold(
-    n_splits=splits,
-    shuffle=True,
-    random_state=random_state,
-)
+    cv = GroupKFold(n_splits=splits)
 
-    # Logistic Regression
+    
+    # Models
+    
     if model_name == "lr":
 
         pipeline = Pipeline([
             ("scaler", StandardScaler()),
             ("model", LogisticRegression(
                 solver="saga",
-                penalty="l2",
-                max_iter=5000,
+                penalty="elasticnet",
+                max_iter=3000,
                 random_state=random_state,
             ))
         ])
 
-        param_grid = {
-            "model__C": np.logspace(-5, 5, 80),
+        param_dist = {
+            "model__C": loguniform(1e-4, 1e4),
+            "model__l1_ratio": uniform(0, 1),
         }
 
-        search = GridSearchCV(
-            estimator=pipeline,
-            param_grid=param_grid,
-            scoring=scoring,
-            cv=cv,
-            n_jobs=n_jobs,
-            refit=True,
-            return_train_score=True,
-        )
-
-    # SVM - Lineal
-    # Support Vector Machine (Linear)
     elif model_name == "svc_linear":
 
         pipeline = Pipeline([
@@ -671,22 +658,6 @@ def optimize_classifier(
             "model__C": loguniform(1e-4, 1e4),
         }
 
-        search = RandomizedSearchCV(
-            estimator=pipeline,
-            param_distributions=param_dist,
-            n_iter=n_iter,
-            scoring=scoring,
-            cv=cv,
-            random_state=random_state,
-            n_jobs=n_jobs,
-            refit=True,
-            return_train_score=True,
-        )
-
-
-
-    
-    # Support Vector Machine (RBF)
     elif model_name == "svc_rbf":
 
         pipeline = Pipeline([
@@ -699,100 +670,204 @@ def optimize_classifier(
         ])
 
         param_dist = {
-            "model__C": loguniform(1e-2, 1e2),
-            "model__gamma": loguniform(1e-1, 1e1),
+            "model__C": loguniform(1e-3, 1e4),
+            "model__gamma": loguniform(1e-4, 10),
         }
 
-        search = RandomizedSearchCV(
-            estimator=pipeline,
-            param_distributions=param_dist,
-            n_iter=n_iter,
-            scoring=scoring,
-            cv=cv,
-            random_state=random_state,
-            n_jobs=n_jobs,
-            refit=True,
-            return_train_score=True,
-        )
-
-    # Random Forest
     elif model_name == "rf":
 
         pipeline = Pipeline([
             ("model", RandomForestClassifier(
-                random_state=random_state
+                random_state=random_state,
+                n_jobs=1,
             ))
         ])
 
         param_dist = {
-            "model__n_estimators": randint(100, 1000),
+            "model__n_estimators": randint(200, 800),
             "model__max_depth": [None, 5, 10, 20, 30],
-            "model__min_samples_leaf": randint(1, 20),
+            "model__min_samples_split": randint(2, 15),
+            "model__min_samples_leaf": randint(1, 10),
             "model__max_features": ["sqrt", "log2", None],
+            "model__class_weight": [
+                None,
+                "balanced",
+                "balanced_subsample",
+            ],
         }
 
-        search = RandomizedSearchCV(
-            estimator=pipeline,
-            param_distributions=param_dist,
-            n_iter=n_iter,
-            scoring=scoring,
-            cv=cv,
-            random_state=random_state,
-            n_jobs=n_jobs,
-            refit=True,
-            return_train_score=True,
-        )
-
-    # XGBoost
     elif model_name == "xgb":
 
         pipeline = Pipeline([
             ("model", XGBClassifier(
                 objective="binary:logistic",
                 eval_metric="logloss",
+                tree_method="hist",
+                device="cpu",
                 random_state=random_state,
-                tree_method = 'hist'
+                n_jobs=1,
             ))
         ])
 
         param_dist = {
-            "model__n_estimators": randint(100, 1000),
-            "model__learning_rate": loguniform(1e-3, 0.3),
+            "model__n_estimators": randint(100, 800),
+            "model__learning_rate": loguniform(1e-3, 0.2),
             "model__max_depth": randint(2, 8),
-            "model__min_child_weight": randint(1, 10),
-            "model__subsample": uniform(0.5, 0.5),
-            "model__colsample_bytree": uniform(0.5, 0.5),
+            "model__min_child_weight": loguniform(0.5, 20),
+            "model__gamma": loguniform(1e-4, 10),
+            "model__subsample": uniform(0.6, 0.4),
+            "model__colsample_bytree": uniform(0.6, 0.4),
+            "model__reg_alpha": loguniform(1e-5, 10),
+            "model__reg_lambda": loguniform(1e-2, 100),
         }
-
-        search = RandomizedSearchCV(
-            estimator=pipeline,
-            param_distributions=param_dist,
-            n_iter=n_iter,
-            scoring=scoring,
-            cv=cv,
-            random_state=random_state,
-            n_jobs=n_jobs,
-            refit=True,
-            return_train_score=True,
-        )
 
     else:
         raise ValueError(f"Unknown model: {model_name}")
 
-    # Entrenamiento
-    search.fit(
-        X,
-        y,
+    
+    # Randomized search
+    
+    search = RandomizedSearchCV(
+        estimator=pipeline,
+        param_distributions=param_dist,
+        n_iter=n_iter,
+        scoring="neg_log_loss",
+        cv=cv,
+        random_state=random_state,
+        n_jobs=n_jobs,
+        refit=True,
+        return_train_score=False,
+        error_score="raise",
+        verbose=1,
     )
 
+    search.fit(X, y, groups=groups)
+
+    
+    # Results
     idx = search.best_index_
 
-    results = {
+    return {
         "best_model": search.best_estimator_,
         "best_params": search.best_params_,
         "best_score": search.best_score_,
-        "best_std": search.cv_results_["std_test_score"][idx],
+        "best_std": search.cv_results_[
+            "std_test_score"
+        ][idx],
         "cv_results": search.cv_results_,
     }
 
+
+def optimize_windows(
+    X_windows,
+    y_windows,
+    groups_windows,
+    models=("lr", "svc_linear", "svc_rbf", "rf", "xgb"),
+    n_iter=40,
+    splits=3,
+    random_state=123,
+    n_jobs=-1,
+):
+
+    results = {}
+
+    for w, (X, y, groups) in enumerate(
+        zip(X_windows, y_windows, groups_windows)
+    ):
+
+        print("\n" + "=" * 60)
+        print(f"WINDOW {w}")
+        print(f"N = {len(y)}")
+        print(f"Tools = {np.unique(groups)}")
+        print("=" * 60)
+
+        results[w] = {}
+
+        for model_name in models:
+
+            print(f"\n>>> Optimizing {model_name}")
+
+            results[w][model_name] = optimize_classifier(
+                model_name=model_name,
+                X=X,
+                y=y,
+                groups=groups,
+                n_iter=n_iter,
+                splits=splits,
+                random_state=random_state,
+                n_jobs=n_jobs,
+            )
+
+            result = results[w][model_name]
+
+            print(
+                f"Best log-loss: "
+                f"{-result['best_score']:.5f}"
+            )
+
+            print(
+                f"Best params: "
+                f"{result['best_params']}"
+            )
+
     return results
+
+def stratified_sample_windows(
+    X_windows,
+    y_windows,
+    percentage,
+    random_state=123,
+):
+
+    if not 0 < percentage <= 1:
+        raise ValueError(
+            "percentage debe estar entre 0 y 1"
+        )
+
+    rng = np.random.default_rng(random_state)
+
+    X_sampled = []
+    y_sampled = []
+
+    for X, y in zip(X_windows, y_windows):
+
+        indices_selected = []
+
+        # Muestrear cada clase por separado
+        for cls in np.unique(y):
+
+            indices_cls = np.flatnonzero(y == cls)
+
+            n_cls = len(indices_cls)
+
+            n_sample = max(
+                1,
+                int(np.round(n_cls * percentage))
+            )
+
+            selected = rng.choice(
+                indices_cls,
+                size=n_sample,
+                replace=False
+            )
+
+            indices_selected.extend(selected)
+
+        # Mezclar las clases
+        indices_selected = np.array(
+            indices_selected,
+            dtype=int
+        )
+
+        rng.shuffle(indices_selected)
+
+        X_sampled.append(
+            X[indices_selected]
+        )
+
+        y_sampled.append(
+            y[indices_selected]
+        )
+
+    return X_sampled, y_sampled
+
