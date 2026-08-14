@@ -5,6 +5,8 @@ import os
 import re
 import json
 
+from xgboost import XGBClassifier
+
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
@@ -15,17 +17,10 @@ from scipy.stats import randint, uniform, loguniform
 from sklearn.preprocessing import StandardScaler
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import GroupKFold, RandomizedSearchCV
+from sklearn.model_selection import StratifiedGroupKFold, RandomizedSearchCV
 from sklearn.linear_model import LogisticRegression
 from sklearn.svm import SVC
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.model_selection import GridSearchCV
-
-from xgboost import XGBClassifier
-
-
-
-
 
 ptrn = re.compile(
     r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P(?P<p>\d+)_C(?P<col>\d+)_L1')
@@ -212,94 +207,6 @@ def get_stable_features(
 
 
 # Train boostrap models
-
-def train_bootstrap_models(
-    model_class,
-    model_params: dict,
-    X: np.ndarray,
-    y: np.ndarray,
-    groups,
-    B: int,
-    total_size=None,
-    random_state=None
-):
-    # Random state and Scaling data
-    rng = np.random.default_rng(random_state) # Revisar la semilla con funcion spawn
-    
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
-    
-    # Get tool ids for balancing
-    unique_tools = np.unique(groups)
-    n_tools = len(unique_tools)
-    
-    # Sample size per tool and class
-    if total_size is None:
-        total_size = X.shape[0]
-    
-    # Samples per tools 
-    samples_per_tool = total_size // n_tools
-    remainder = total_size % n_tools  # if not exact the first tools get 1 more obs
-    
-    models = []
-    
-    for b in range(B):
-        indices_boot = []
-        for i, tool in enumerate(unique_tools):
-            # Index per tool
-            mask_tool = groups == tool
-            idx_tool = np.where(mask_tool)[0]
-            y_tool = y[mask_tool]
-            
-            # Split index per class
-            idx_class0 = idx_tool[y_tool == 0]
-            idx_class1 = idx_tool[y_tool == 1]
-            
-            # Number of samples for this tools in this replic
-            n_tool = samples_per_tool + (1 if i < remainder else 0)
-            
-            # Balance classes into the tool
-            n_per_class = n_tool // 2
-            # Adjust if its odd
-            n0 = n_per_class
-            n1 = n_tool - n0
-            
-            # If a class does not have a enough samples use all data
-            n0 = min(n0, len(idx_class0))
-            n1 = min(n1, len(idx_class1))
-            
-            # Resampling with replace
-            boot0 = rng.choice(idx_class0, size=n0, replace=True)
-            boot1 = rng.choice(idx_class1, size=n1, replace=True)
-            
-            indices_boot.append(np.concatenate([boot0, boot1]))
-        
-        # Mix all indexes
-        idx_boot = np.concatenate(indices_boot)
-        rng.shuffle(idx_boot)
-        
-        # Create bootstrap sample
-        X_boot = X_scaled[idx_boot]
-        y_boot = y[idx_boot]
-        
-        # Instanciar y entrenar modelo
-        if 'random_state' in model_params:
-            # Some models has random state
-            params = model_params.copy()
-            params['random_state'] = b if random_state is None else random_state + b
-        else:
-            params = model_params
-        
-        model = model_class(**params)
-        model.fit(X_boot, y_boot)
-        models.append(model)
-        
-        if (b+1) % 20 == 0 or b == 0:
-            print(f"Bootstrap réplica {b+1}/{B}")
-    
-    return scaler, models
-
-
 def predict_bootstrap_proba(models, X, scaler=None):
       
     if scaler is not None:
@@ -317,7 +224,6 @@ def _bootstrap_stats(proba_matrix):
 
 
 # Get probs and IC for models
-
 def report_data(
     models,
     scaler,
@@ -621,11 +527,13 @@ def optimize_classifier(
     n_jobs=-1,
 ):
 
-    cv = GroupKFold(n_splits=splits)
-
+    cv = StratifiedGroupKFold(
+        n_splits=splits,
+        shuffle=True,
+        random_state=random_state
+    )
     
-    # Models
-    
+    # Models   
     if model_name == "lr":
 
         pipeline = Pipeline([
@@ -871,3 +779,61 @@ def stratified_sample_windows(
 
     return X_sampled, y_sampled
 
+def build_classifier(model_name, params, random_state=123):
+
+    if model_name == "lr":
+        model = LogisticRegression(
+            solver="saga",
+            penalty="elasticnet",
+            max_iter=5000,
+            random_state=random_state,
+            **params,
+        )
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("model", model),
+        ])
+
+    elif model_name == "svc_linear":
+        model = SVC(
+            kernel="linear",
+            probability=True,
+            random_state=random_state,
+            **params,
+        )
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("model", model),
+        ])
+
+    elif model_name == "svc_rbf":
+        model = SVC(
+            kernel="rbf",
+            probability=True,
+            random_state=random_state,
+            **params,
+        )
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("model", model),
+        ])
+
+    elif model_name == "rf":
+        return RandomForestClassifier(
+            random_state=random_state,
+            n_jobs=1,
+            **params,
+        )
+
+    elif model_name == "xgb":
+        return XGBClassifier(
+            objective="binary:logistic",
+            eval_metric="logloss",
+            tree_method="hist",
+            device="cpu",
+            random_state=random_state,
+            n_jobs=1,
+            **params,
+        )
+
+    raise ValueError(f"Unknown model: {model_name}")

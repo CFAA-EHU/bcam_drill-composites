@@ -227,7 +227,6 @@ X_windows, y_windows, groups_windows = sample_holes_windows(
 
 #%%
 # Optimize models
-
 model_names = [
     "lr",
     "svc_linear",
@@ -268,4 +267,18 @@ for w in range(len(X_windows)):
             f"+/- {result['best_std']:.5f}"
         )
         print(f"params = {result['best_params']}")
+
+# %%
+# ==== Best parameters ====
+model_params = {
+    w: {
+        model: {
+            key.replace("model__", ""): value
+            for key, value in result["best_params"].items()
+        }
+        for model, result in optimized_models[w].items()
+    }
+    for w in optimized_models
+}
+
 # %%
