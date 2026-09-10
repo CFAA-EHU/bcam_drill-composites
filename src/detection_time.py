@@ -1,12 +1,10 @@
 # %%
 # ==== Import packages ====
-import os
-import sys
-from pathlib import Path
 import joblib
 
 import pandas as pd
 import numpy as np
+from scipy.special import expit
 
 import helper
 
@@ -32,8 +30,10 @@ features_tools = helper.get_features(
     dt
 )
 
-# ==== Load models =====
+# ==== Load models ====
 models_bootstrap = joblib.load('models_bootstrap.joblib')
+models_bayes     = joblib.load('models_bayes.joblib')
+scaler_bayes     = joblib.load('scaler_bayes.joblib')
 
 holes = np.arange(0, 160, step = 10)
 test_tool = 2
@@ -48,106 +48,8 @@ windows_ms = [
 ]
 
 
-#%%
-# ==== Preditions for test tool ====
-
-def predict_test_hole(
-    models_bootstrap,
-    features_tools,
-    test_tool,
-    hole,
-    windows_ms,
-    model_name,
-    dt,
-    threshold=1.0,
-):
-
-    features = features_tools[test_tool]
-
-    X = features[hole].T
-    signal = features[hole, 0]
-
-    n_time = len(signal)
-
-    # Detect drilling start
-    fc = (np.diff(signal))**2 / dt
-    cut = np.argmax(fc > threshold)
-
-    # Only predict from cut onward
-    X_cut = X[cut:]
-
-    n_predict = len(X_cut)
-
-    # Time relative to cut
-    rel = np.arange(n_predict)
-
-    # Window boundaries in samples
-    bounds = np.array([
-        int(start / (1000 * dt))
-        for start, _ in windows_ms
-    ])
-
-    window_id = np.searchsorted(
-        bounds,
-        rel,
-        side="right"
-    ) - 1
-
-    window_id = np.clip(
-        window_id,
-        0,
-        len(windows_ms) - 1
-    )
-
-    n_boot = len(models_bootstrap[0])
-
-    proba = np.empty(
-        (n_predict, n_boot)
-    )
-
-    # Predict only after cut
-    for w in range(len(windows_ms)):
-
-        idx = np.flatnonzero(
-            window_id == w
-        )
-
-        if idx.size == 0:
-            continue
-
-        X_w = X_cut[idx]
-
-        proba[idx] = np.column_stack([
-            models_bootstrap[w][b][model_name]
-            .predict_proba(X_w)[:, 1]
-            for b in range(n_boot)
-        ])
-
-    return {
-        "proba": proba,
-        "mean": proba.mean(axis=1),
-        "median": np.median(proba, axis=1),
-        "low": np.percentile(proba, 2.5, axis=1),
-        "high": np.percentile(proba, 97.5, axis=1),
-
-        # Signal completo, para poder graficarlo
-        "signal": signal,
-
-        # Tiempo relativo al inicio del corte
-        "time": np.arange(n_predict) * dt,
-
-        "cut": cut,
-        "cut_time": cut * dt,
-
-        # Window assigned to each predicted sample
-        "window_id": window_id,
-    }
-
-#%%
-# ==== Prediction for several confidence level ====
-
 # %%
-# ==== Predictions for test tool ====
+# ==== Frequentist Predictions for test tool ====
 
 def predict_test_hole(
     models_bootstrap,
@@ -230,13 +132,85 @@ def predict_test_hole(
     return reports
 
 
-# ==== Run predictions ====
+# ==== Bayesian prediction ====
 
+def predict_test_hole_bayes(
+    models_bayes,
+    features_tools,
+    scaler,
+    test_tool,
+    holes,
+    windows_ms,
+    dt,
+    y_test,
+    threshold=1.0,
+):
+    features_all = features_tools[test_tool]   # (n_holes, n_features, n_time)
+    n_draws      = models_bayes[0]["beta"].shape[0]
+
+    bounds = np.array([
+        int(start / (1000 * dt))
+        for start, _ in windows_ms
+    ])
+
+    reports = {}
+
+    for hole in holes:
+
+        features  = features_all[hole]   # (n_features, n_time)
+        n         = features.shape[1]
+        deriv     = np.diff(features[0]) ** 2 / dt
+        crossings = np.flatnonzero(deriv > threshold)
+
+        if crossings.size == 0:
+            reports[hole] = None
+            continue
+
+        cut    = crossings[0]
+        n_pred = n - cut
+
+        rel       = np.arange(n_pred)
+        window_id = np.clip(
+            np.searchsorted(bounds, rel, side="right") - 1,
+            0, len(windows_ms) - 1,
+        )
+
+        prob_draws = np.full((n_draws, n_pred), np.nan)
+
+        for w in range(len(windows_ms)):
+            idx = np.flatnonzero(window_id == w)
+            if idx.size == 0:
+                continue
+            X    = scaler.transform(features[:, cut + idx].T)
+            beta = models_bayes[w]["beta"]    # (n_draws, K)
+            bias = models_bayes[w]["bias"]    # (n_draws,)
+            prob_draws[:, idx] = expit(beta @ X.T + bias[:, None])
+
+        if y_test == 0:
+            prob_draws = 1 - prob_draws
+
+        reports[hole] = {
+            "mean":      np.nanmean(prob_draws, axis=0),
+            "median":    np.nanmedian(prob_draws, axis=0),
+            "low":       np.nanpercentile(prob_draws, 2.5, axis=0),
+            "high":      np.nanpercentile(prob_draws, 97.5, axis=0),
+            "signal":    features[0],
+            "time":      np.arange(n_pred) * dt,   # segundos — igual que frecuentista
+            "cut":       cut,
+            "cut_time":  cut * dt * 1000,           # ms
+            "window_id": window_id,
+        }
+
+    return reports
+
+
+#%%
+# ==== Run predictions ====
 y_test  = 1 if entry_material[test_tool] == 'c' else 0
+models_freq = ['lr', 'svc_linear', 'svc_rbf', 'rf', 'xgb']
 
 reports = {}
-
-for model in models:
+for model in models_freq:
     print(f"\nModel: {model}")
     reports[model] = predict_test_hole(
         models_bootstrap=models_bootstrap,
@@ -250,10 +224,22 @@ for model in models:
         threshold=threshold,
     )
 
+print("\nModel: bayes")
+reports["bayes"] = predict_test_hole_bayes(
+    models_bayes=models_bayes,
+    features_tools=features_tools,
+    scaler=scaler_bayes,
+    test_tool=test_tool,
+    holes=holes,
+    windows_ms=windows_ms,
+    dt=dt,
+    y_test=y_test,
+    threshold=threshold,
+)
+
 
 # %%
 # ==== Detection time table ====
-
 def build_detection_table(
     reports,
     models,
@@ -307,12 +293,14 @@ def build_detection_table(
 #%%
 # ==== Run ====
 
-probability_levels = [0.90, 0.95, 0.99, 0.999]
-m = 500
+probability_levels = [0.95, 0.98, 0.985, 0.99, 0.999]
+m = 120
+
+all_models = models_freq + ["bayes"]
 
 detection_df = build_detection_table(
     reports=reports,
-    models=models,
+    models=all_models,
     holes=holes,
     probabilities=probability_levels,
     m=m,
@@ -335,5 +323,8 @@ summary_df = (
     .reset_index()
 )
 
+# ==== Save results ====
+joblib.dump(reports,      "reports_freq.joblib")
+joblib.dump(detection_df, "detection_df.joblib")
 
-# %%
+
