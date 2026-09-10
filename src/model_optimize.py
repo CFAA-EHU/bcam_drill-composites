@@ -2,24 +2,18 @@
 # ==== Import packages ====
 import os
 import sys
+import json
 from pathlib import Path
 
 
 import numpy as np
-import pandas as pd
 
 
 import cmdstanpy
 import helper
-import scipy
+
 import matplotlib
 
-
-from sklearn.linear_model import LogisticRegressionCV, LogisticRegression
-from sklearn.decomposition import PCA
-from sklearn.preprocessing import StandardScaler, PolynomialFeatures
-import matplotlib.pyplot as plt
-from sklearn.cross_decomposition import PLSRegression
 
 matplotlib.use("TkAgg")
 def _configure_cmdstan_from_env() -> None:
@@ -125,6 +119,8 @@ for tool, features in features_tools.items():
     y_tools[tool] = y
 
 #%%
+# ==== Stratified Sampling =====
+
 def sample_holes_windows(
     X_tools,
     y_tools,
@@ -136,9 +132,9 @@ def sample_holes_windows(
 ):
 
     if not 0 < hole_fraction <= 1:
-        raise ValueError("hole_fraction debe estar entre 0 y 1")
+        raise ValueError("hole fraction must be within 0 and 1")
     if not 0 < time_fraction <= 1:
-        raise ValueError("time_fraction debe estar entre 0 y 1")
+        raise ValueError("hole fraction must be within 0 and 1")
 
     rng = np.random.default_rng(random_state)
 
@@ -157,7 +153,7 @@ def sample_holes_windows(
 
             n_holes, n_times, n_features = X.shape
 
-            # Seleccionar agujeros
+            # Select holes
             n_holes_sample = max(
                 1,
                 int(round(n_holes * hole_fraction))
@@ -169,7 +165,7 @@ def sample_holes_windows(
                 replace=False
             )
 
-            # Seleccionar tiempos dentro de cada agujero
+            # Select time stamps for selected holes
             n_time_sample = max(
                 1,
                 int(round(n_times * time_fraction))
@@ -188,7 +184,7 @@ def sample_holes_windows(
 
                 X_sample.append(X[h, time_idx, :])
 
-                # Grupo único = herramienta + agujero
+                # Gruping by tool and id
                 groups_sample.extend(
                     [tool * 1000 + h] * n_time_sample
                 )
@@ -219,14 +215,15 @@ X_windows, y_windows, groups_windows = sample_holes_windows(
     tools=tools_train,
     windows_ms=windows_ms,
     hole_fraction=1.0,
-    time_fraction=0.025,
+    time_fraction=0.05,
     random_state=123,
 )
 
 
 
 #%%
-# Optimize models
+# ==== Optimize models ====
+
 model_names = [
     "lr",
     "svc_linear",
@@ -280,5 +277,8 @@ model_params = {
     }
     for w in optimized_models
 }
+
+with open("model_params.json", "w") as f:
+    json.dump(model_params, f, indent=4)
 
 # %%

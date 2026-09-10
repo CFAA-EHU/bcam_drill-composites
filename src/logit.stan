@@ -6,19 +6,13 @@ data {
 }
 
 parameters {
-    vector[K] beta; // regression coefficients
-    real trans;
-}
-
-transformed parameters {
-    real bias = sqrt(dot_self(beta)) * trans;
+    vector[K] beta;
+    real bias;
 }
 
 model {
-    // Priors
     beta ~ normal(0, 5);
-    trans ~ normal(0, 1);
+    bias ~ normal(0, 2);
 
-    // Likelihood
     y ~ bernoulli_logit(X * beta + bias);
 }

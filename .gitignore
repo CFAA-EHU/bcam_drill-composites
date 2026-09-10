@@ -9,3 +9,4 @@ images/*_Report/
 *stan_output/
 src/logit
 Articulo/
+*.joblib

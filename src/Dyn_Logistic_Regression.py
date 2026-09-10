@@ -1,15 +1,19 @@
 #%%
 # ==== Import packages ====
 import sys
+import joblib
 from pathlib import Path
 
 import numpy as np
-import scipy
+import pandas as pd
+
 from sklearn.preprocessing import StandardScaler
+from scipy.special import expit
+
 import cmdstanpy
 import matplotlib
 import matplotlib.pyplot as plt
-
+import arviz as az
 import helper
 
 
@@ -48,131 +52,16 @@ features_tools = helper.get_features(
     dt
 )
 
-#%%
-# ==== Select time windows ====
-tool = 5
-fdata = features_tools[tool][:, 0, :]
-h = np.array([14])
-
-time = np.arange(fdata.shape[-1]) * dt * 1000  # ms
-diff = (np.diff(fdata[h], axis=-1) / dt)**2
-time_diff = time[:-1]
-
-fig, axs = plt.subplots(figsize=(12, 5))
-axst = axs.twinx()
-
-# Feature
-axs.plot(
-    time,
-    fdata[h].T,
-    label="smooth",
-    color="b"
-)
-
-# Derivative
-axst.plot(
-    time_diff,
-    diff.T,
-    label="diff",
-    color="r"
-)
-
-axs.set_xlabel("Time [ms]")
-axs.set_ylabel("Smooth", color="b")
-axst.set_ylabel(r"$(dX/dt)^2$", color="r")
-axs.set_xlim(2000, 2450)
-
-# Umbral
-threshold = 1e5
-
-# Índices donde supera el umbral
-idx = np.flatnonzero(diff[0] > threshold)
-
-if len(idx) > 0:
-    cut_idx = idx[0]
-    cut_time = time_diff[cut_idx]
-
-    axst.axvline(
-        cut_time,
-        color="m",
-        linestyle="--",
-        label=f"Threshold crossing = {cut_time:.1f} ms"
-    )
-
-axs.grid(alpha=0.2)
-plt.tight_layout()
-plt.show()
-
-#%% 
-
-# === Plot windows for different holes ===
-tool = 5
-holes = [0, 40, 80, 100, 140, 151]
-
-windows_ms = [(0, 20), (20, 60), (60, 130), (130, 240)]
-colors = ["tab:blue", "tab:orange", "tab:green", "tab:purple"]
-threshold = 1e5
-
-fig, axs = plt.subplots(6, 1, figsize=(13, 15))
-
-for ax, hole in zip(axs, holes):
-
-    signal = features_tools[tool][hole, 0, :]
-    time = np.arange(len(signal)) * dt * 1000
-
-    deriv = (np.diff(signal) / dt) ** 2
-    t_deriv = time[:-1]
-
-    # Primer cruce del umbral
-    idx = np.flatnonzero(deriv > threshold)
-    if len(idx) == 0:
-        continue
-
-    cut = t_deriv[idx[0]]
-
-    ax2 = ax.twinx()
-
-    ax.plot(time, signal, color="b")
-    ax2.plot(t_deriv, deriv, color="r", alpha=.6)
-
-    # Inicio del cambio
-    ax.axvline(cut, color="k", ls="--", lw=1.5)
-
-    # Ventanas
-    for i, (start, end) in enumerate(windows_ms):
-
-        x0 = cut + start
-        x1 = cut + end
-
-        # Área sombreada
-        ax.axvspan(
-            x0, x1,
-            color=colors[i],
-            alpha=0.15
-        )
-
-        # Límites
-        ax.axvline(x0, color=colors[i], ls=":", lw=1)
-        ax.axvline(x1, color=colors[i], ls=":", lw=1)
-
-
-    ax.set_xlim(cut - 30, cut + 220)
-    ax.set_ylabel(f"Hole {hole}")
-    ax.grid(alpha=.2)
-
-axs[-1].set_xlabel("Time [ms]")
-plt.tight_layout()
-plt.show()
 
 #%%
 # == Get data per window ====
 threshold = 1.
 
 windows_ms = [
-    (0, 20),
-    (20, 60),
-    (60, 120),
-    (120, 240)
+    (0, 25),
+    (25, 60),
+    (60, 130),
+    (130, 290),
 ]
 
 X_tools, y_tools = {}, {}
@@ -180,7 +69,7 @@ X_tools, y_tools = {}, {}
 for tool, features in features_tools.items():
 
     # Detect start drilling
-    cut = np.diff(features[:, 0, :], n=1, axis=-1)**2 / dt
+    cut = (np.diff(features[:, 0, :], n=1, axis=-1))**2 / dt
     cut = np.argmax(cut > threshold, axis=-1)
 
     n_holes = features.shape[0]
@@ -230,7 +119,8 @@ for tool, features in features_tools.items():
 # %%
 # ==== Bayesian Logistic Model with recursive priors====
 
-tools_train = [2, 3, 5]
+# Define training tools and threshold for change detection
+tools_train = [3, 4, 5]
 threshold = 1.
 
 
@@ -258,12 +148,9 @@ for window in windows_ms:
     y_windows.append(y_window)
 
 
-# Scaling
-
+# Scaling & creating data frames
 scaler = StandardScaler()
-
 X_all = np.vstack(X_windows)
-
 scaler.fit(X_all)
 
 X_windows = [
@@ -273,8 +160,11 @@ X_windows = [
 
 K = X_windows[0].shape[1]
 
+# Initial priors for the first window
 beta_mu = np.full(K, 0)
 beta_sigma = np.full(K, 50)
+bias_mu = 0
+bias_sigma = 2.0
 
 
 #%%
@@ -294,14 +184,16 @@ X_windows = X_windows_sampled
 y_windows = y_windows_sampled
 
 # %%
-
+# === Model fitting ===
 fmodel = Path("src/logit_dyn.stan")
 stan_model = cmdstanpy.CmdStanModel(stan_file=fmodel)
 
 models = {}
 
-inflation = 1
+inflation = 1.2
 
+
+# Creating data for STAN
 for w_idx, (X_window, y_window) in enumerate(
     zip(X_windows, y_windows)
 ):
@@ -313,247 +205,60 @@ for w_idx, (X_window, y_window) in enumerate(
         "y": y_window,
         "beta_mu": beta_mu,
         "beta_sigma": beta_sigma,
+        "bias_mu": bias_mu,
+        "bias_sigma": bias_sigma
     }
 
     print(f"Fitting window {w_idx + 1}/{len(X_windows)}")
 
-    #mode_fit = stan_model.optimize(
-    #data=data,
-    #jacobian=True)
-#
-    #fit_model = stan_model.laplace_sample(
-    #    data=data,
-    #    mode=mode_fit,
-    #    draws=500,
-    #    jacobian=True,
-    #)
+# Fitting with Laplace aproximation
 
-    fit_model = stan_model.sample(
+    mode_fit = stan_model.optimize(
         data=data,
-        chains=4,
-        iter_warmup=1000,
-        iter_sampling=3000,
+        jacobian=True)
+
+    
+    fit_model = stan_model.laplace_sample(
+        data=data,
+        mode=mode_fit,
+        draws=500,
+        jacobian=True,
     )
+
+ #   fit_model = stan_model.sample(
+ #       data=data,
+ #       chains=4,
+ #       iter_warmup=1000,
+ #       iter_sampling=3000,
+ #   )
 
     models[w_idx] = fit_model
 
- 
     # Posterior -> prior next window
-  
-
+ 
     beta_draws = fit_model.stan_variable("beta")
-    beta_mu = beta_draws.mean(axis=0)
-    beta_sd = beta_draws.std(
-        axis=0,
-        ddof=1
-    )
+    bias_draws = fit_model.stan_variable("bias")
 
+    beta_mu = beta_draws.mean(axis=0)
+    beta_sd = beta_draws.std(axis=0, ddof=1)
+
+    bias_mu = bias_draws.mean()
+    bias_sd = bias_draws.std(ddof=1)
+
+    # Regularization: inflation of the standard deviation for the next window
+    bias_sigma = inflation * bias_sd
     beta_sigma = inflation * beta_sd
 
+
 #%%
-# Histogram plots per window
-tool = np.setdiff1d(tools, tools_train)[0]
+# ==== Save models ====
+models_bayes = {
+    w: {
+        "beta": models[w].stan_variable("beta"),
+        "bias": models[w].stan_variable("bias"),
+    }
+    for w in models
+}
 
-fig, axs = plt.subplots(
-    2,
-    2,
-    figsize=(10, 8),
-    sharex=True,
-    sharey=True
-)
-
-axs = axs.ravel()
-
-for r, (ax, window) in enumerate(zip(axs, windows_ms)):
-
-    # Posterior draws for this window
-
-    fit = models[r]
-
-    beta_draws = fit.stan_variable("beta")
-    bias_draws = fit.stan_variable("bias")
-
-    # Posterior mean
-    beta = beta_draws.mean(axis=0)
-    bias = bias_draws.mean()
-
-  
-    # Training data for this window
-    X = np.vstack([
-        X_tools[tool][window]
-        for tool in tools_train
-    ])
-
-    y = np.concatenate([
-        np.full(
-            X_tools[tool][window].shape[0],
-            y_tools[tool],
-            dtype=int
-        )
-        for tool in tools_train
-    ])
-
-    # Same scaler used during model fitting
-    X = scaler.transform(X)
-
-    # Projection
-   
-
-    X_proj = X @ beta + bias
-
-    # Histograms
-    ax.hist(
-        X_proj[y == 0],
-        bins=40,
-        density=True,
-        alpha=0.7,
-        label="Aluminium"
-    )
-
-    ax.hist(
-        X_proj[y == 1],
-        bins=40,
-        density=True,
-        alpha=0.7,
-        label="CFRP"
-    )
-
-    ax.set_title(
-        f"{window[0]}-{window[1]} ms"
-    )
-
-# Legend
-axs[0].legend()
-
-fig.supxlabel("Projection")
-fig.supylabel("Density")
-
-plt.tight_layout()
-plt.show()
-
-# %%
-import numpy as np
-import matplotlib.pyplot as plt
-import arviz as az
-from scipy.special import expit
-
-
-# Test signal
-test_tool = np.setdiff1d(tools, tools_train)[0]
-hole = 140
-
-features = features_tools[test_tool][hole]
-n = features.shape[1]
-time = np.arange(n) * dt * 1000
-
-# Detect change
-deriv = np.diff(features[0])**2 / dt
-cut = np.flatnonzero(deriv > threshold)[0]
-
-
-# Posterior probabilities
-prob_draws = np.full(
-    (models[0].stan_variable("beta").shape[0], n),
-    np.nan
-)
-
-for i, (w0, w1) in enumerate(windows_ms):
-
-    start = cut + int(w0 / (1000 * dt))
-    end = (
-        cut + int(w1 / (1000 * dt))
-        if i < len(windows_ms) - 1
-        else n
-    )
-
-    start, end = max(cut, start), min(n, end)
-    if end <= start:
-        continue
-
-    X = scaler.transform(features[:, start:end].T)
-
-    beta = models[i].stan_variable("beta")
-    bias = models[i].stan_variable("bias")
-
-    prob_draws[:, start:end] = expit(
-        beta @ X.T + bias[:, None]
-    )
-
-# Posterior summary
-prob_mean = np.nanmean(prob_draws, axis=0)
-
-hdi = az.hdi(
-    prob_draws[:, cut:],
-    prob=0.95,
-    axis=0
-)
-
-hdi_low = np.full(n, np.nan)
-hdi_high = np.full(n, np.nan)
-
-hdi_low[cut:] = hdi[:, 0]
-hdi_high[cut:] = hdi[:, 1]
-
-
-# Plot
-fig, ax = plt.subplots(figsize=(14, 6))
-ax2 = ax.twinx()
-
-ax.fill_between(
-    time, hdi_low, hdi_high,
-    alpha=0.25,
-    label="95% HDI"
-)
-
-ax.plot(
-    time, prob_mean,
-    color="red",
-    lw=2,
-    label="Posterior mean"
-)
-
-ax2.plot(
-    time, features[0],
-    alpha=0.35,
-    label="Feature 0"
-)
-
-# Cut
-cut_time = time[cut]
-ax.axvline(
-    cut_time,
-    color="black",
-    ls="--",
-    lw=1.5
-)
-
-# Window boundaries
-for start, end in windows_ms:
-    ax.axvline(
-        cut_time + start,
-        color="gray",
-        ls=":",
-        alpha=0.7
-    )
-ax.axvline(
-    cut_time + windows_ms[-1][1],
-    color="gray",
-    ls=":",
-    alpha=0.7
-)
-
-ax.set(
-    xlabel="Time [ms]",
-    ylabel="Probability",
-    ylim=(0, 1.05),
-    title=f"Tool {test_tool} — Hole {hole}"
-)
-
-ax2.set_ylabel("Feature 0")
-
-ax.grid(alpha=0.2)
-ax.legend(loc="upper left")
-
-plt.tight_layout()
-plt.show()
-# %%
+joblib.dump(models_bayes, "models_bayes.joblib")
+joblib.dump(scaler,       "scaler_bayes.joblib")
