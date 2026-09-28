@@ -127,14 +127,14 @@ def sample_holes_windows(
     tools,
     windows_ms,
     hole_fraction=1.0,
-    time_fraction=0.01,
+    time_fraction=0.15,
     random_state=123,
 ):
 
     if not 0 < hole_fraction <= 1:
         raise ValueError("hole fraction must be within 0 and 1")
     if not 0 < time_fraction <= 1:
-        raise ValueError("hole fraction must be within 0 and 1")
+        raise ValueError("time fraction must be within 0 and 1")
 
     rng = np.random.default_rng(random_state)
 
@@ -215,9 +215,49 @@ X_windows, y_windows, groups_windows = sample_holes_windows(
     tools=tools_train,
     windows_ms=windows_ms,
     hole_fraction=1.0,
-    time_fraction=0.05,
+    time_fraction=0.15,
     random_state=123,
 )
+
+# ==== Equalizar ventanas ====
+min_size = min(min(len(y) for y in y_windows), 5000)  
+rng_eq   = np.random.default_rng(123)
+
+for w in range(len(X_windows)):
+    idx               = rng_eq.choice(len(y_windows[w]), size=min_size, replace=False)
+    X_windows[w]      = X_windows[w][idx]
+    y_windows[w]      = y_windows[w][idx]
+    groups_windows[w] = groups_windows[w][idx]
+
+
+#%%
+# ==== Export data for Colab ====
+np.savez(
+    "data_optimize.npz",
+    **{f"X_{w}": X_windows[w] for w in range(len(X_windows))},
+    **{f"y_{w}": y_windows[w] for w in range(len(y_windows))},
+    **{f"groups_{w}": groups_windows[w] for w in range(len(groups_windows))},
+)
+
+model_names = [
+    "lr",
+    "svc_linear",
+    "svc_rbf",
+    "rf",
+    "xgb",
+]
+
+config_optimize = {
+    "windows_ms": windows_ms,
+    "n_windows":  len(windows_ms),
+    "n_iter":     30,
+    "splits":     5,
+    "seed":       seed,
+    "model_names": model_names,
+}
+
+#with open("config_optimize.json", "w") as f:
+#    json.dump(config_optimize, f, indent=4)
 
 
 

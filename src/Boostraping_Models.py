@@ -101,6 +101,31 @@ for tool, features in features_tools.items():
     y_tools[tool] = y
 
 #%%
+# ==== Export for Colab ====
+np.savez(
+    "data_bootstrap.npz",
+    **{
+        f"X_{tool}_{s}_{e}": X_tools[tool][(s, e)]
+        for tool in tools_train
+        for s, e in windows_ms
+    },
+)
+
+config_bootstrap = {
+    "windows_ms":   windows_ms,
+    "tools_train":  [int(t) for t in tools_train],
+    "y_tools":      {str(t): int(y_tools[t]) for t in tools_train},
+    "time_fraction": 0.1,
+    "n_bootstrap":  50,
+    "seed":         seed,
+}
+
+with open("config_bootstrap.json", "w") as f:
+    json.dump(config_bootstrap, f, indent=4)
+
+
+
+#%%
 # ==== Boostrapping samples for frequentist model train ====
 def bootstrap_windows(
     X_tools,

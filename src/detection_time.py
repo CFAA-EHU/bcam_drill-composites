@@ -35,7 +35,7 @@ models_bootstrap = joblib.load('models_bootstrap.joblib')
 models_bayes     = joblib.load('models_bayes.joblib')
 scaler_bayes     = joblib.load('scaler_bayes.joblib')
 
-holes = np.arange(0, 160, step = 10)
+holes = np.arange(0, 152)
 test_tool = 2
 models = ['lr', 'svc_linear', 'svc_rbf', 'rf', 'xgb']
 threshold = 1.
@@ -131,7 +131,6 @@ def predict_test_hole(
 
     return reports
 
-
 # ==== Bayesian prediction ====
 
 def predict_test_hole_bayes(
@@ -181,7 +180,7 @@ def predict_test_hole_bayes(
             idx = np.flatnonzero(window_id == w)
             if idx.size == 0:
                 continue
-            X    = scaler.transform(features[:, cut + idx].T)
+            X    = scaler[w].transform(features[:, cut + idx].T)
             beta = models_bayes[w]["beta"]    # (n_draws, K)
             bias = models_bayes[w]["bias"]    # (n_draws,)
             prob_draws[:, idx] = expit(beta @ X.T + bias[:, None])
@@ -293,7 +292,7 @@ def build_detection_table(
 #%%
 # ==== Run ====
 
-probability_levels = [0.95, 0.98, 0.985, 0.99, 0.999]
+probability_levels = [0.90, 0.95, 0.99, 0.995]
 m = 120
 
 all_models = models_freq + ["bayes"]
@@ -324,7 +323,7 @@ summary_df = (
 )
 
 # ==== Save results ====
-joblib.dump(reports,      "reports_freq.joblib")
+#joblib.dump(reports,      "reports_freq.joblib")
 joblib.dump(detection_df, "detection_df.joblib")
 
 

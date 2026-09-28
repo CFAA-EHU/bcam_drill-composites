@@ -296,64 +296,20 @@ def optimize_classifier(
 
 # Stratified sampling of windows for each class
 
-def stratified_sample_windows(
-    X_windows,
-    y_windows,
-    percentage,
-    random_state=123,
-):
-
-    if not 0 < percentage <= 1:
-        raise ValueError(
-            "percentage debe estar entre 0 y 1"
-        )
-
+def stratified_sample_windows(X_windows, y_windows, n_max=500, random_state=42):
     rng = np.random.default_rng(random_state)
-
-    X_sampled = []
-    y_sampled = []
-
+    result_X, result_y = [], []
     for X, y in zip(X_windows, y_windows):
-
-        indices_selected = []
-
-        # Muestrear cada clase por separado
+        idx = []
         for cls in np.unique(y):
-
-            indices_cls = np.flatnonzero(y == cls)
-
-            n_cls = len(indices_cls)
-
-            n_sample = max(
-                1,
-                int(np.round(n_cls * percentage))
-            )
-
-            selected = rng.choice(
-                indices_cls,
-                size=n_sample,
-                replace=False
-            )
-
-            indices_selected.extend(selected)
-
-        # Mezclar las clases
-        indices_selected = np.array(
-            indices_selected,
-            dtype=int
-        )
-
-        rng.shuffle(indices_selected)
-
-        X_sampled.append(
-            X[indices_selected]
-        )
-
-        y_sampled.append(
-            y[indices_selected]
-        )
-
-    return X_sampled, y_sampled
+            cls_idx = np.flatnonzero(y == cls)
+            chosen  = rng.choice(cls_idx, size=min(n_max, len(cls_idx)), replace=False)
+            idx.append(chosen)
+        idx = np.concatenate(idx)
+        rng.shuffle(idx)
+        result_X.append(X[idx])
+        result_y.append(y[idx])
+    return result_X, result_y
 
 # Fit frequentist classifiers for each window
 

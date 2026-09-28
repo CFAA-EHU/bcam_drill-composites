@@ -10,3 +10,4 @@ images/*_Report/
 src/logit
 Articulo/
 *.joblib
+*.npz

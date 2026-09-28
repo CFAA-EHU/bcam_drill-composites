@@ -20,11 +20,14 @@ tools_train     = [3, 4, 5]
 test_tool       = 2
 y_test          = 1 if entry_material[test_tool] == 'c' else 0
 
-hole_viz        = 120     # agujero para Plot 1
-probability_viz = 0.99    # nivel para líneas de detección en Plot 1
-probability_lsd = 0.99    # nivel para Plot 2 LSD
+viz_holes = np.array([0, 20, 50, 80, 120, 140])
+
+
+hole_viz        = viz_holes[4]     # agujero para Plot 1
+probability_viz = 0.999    # nivel para líneas de detección en Plot 1
+probability_lsd = 0.95    # nivel para Plot 2 LSD
 alpha_lsd       = 0.05    # significancia LSD
-m               = 100     # criterio run-length
+m               = 120     # criterio run-length
 threshold       = 1.     # threshold para derivada cuadrática
 
 holes      = np.arange(0, 160, step=10)
@@ -62,7 +65,7 @@ models_bayes     = joblib.load('models_bayes.joblib')
 scaler_bayes     = joblib.load('scaler_bayes.joblib')
 
 # ==== Load results from detection_time.py ====
-reports      = joblib.load('reports_freq.joblib')
+reports      = joblib.load('reports_viz.joblib')
 detection_df = joblib.load('detection_df.joblib')
 
 
@@ -88,7 +91,7 @@ for i, (w0, w1) in enumerate(windows_ms):
     start, end = max(cut, start), min(n, end)
     if end <= start:
         continue
-    X    = scaler_bayes.transform(features[:, start:end].T)
+    X    = scaler_bayes[i].transform(features[:, start:end].T)
     beta = models_bayes[i]["beta"]
     bias = models_bayes[i]["bias"]
     prob_draws[:, start:end] = expit(beta @ X.T + bias[:, None])
@@ -116,7 +119,7 @@ for model in models_freq:
     det_times[model] = row[col].values[0] if len(row) > 0 else np.nan
 
 # Bayesian detection time (run-length over prob_mean from cut)
-p_series = prob_mean[cut:]
+p_series = prob_low[cut:]
 above    = p_series >= probability_viz
 consec   = np.convolve(above.astype(np.int8), np.ones(m, dtype=np.int8), mode="valid")
 idx_det  = np.flatnonzero(consec == m)
@@ -180,11 +183,11 @@ ax.axvline(0, color="k", ls="--", lw=1.2, label="Cut")
 
 ax.set_xlabel("Time relative to cut [ms]")
 ax.set_ylabel("P(entry material)")
-ax.set_ylim(0, 1.05)
-ax.set_xlim(-30, x_right)
+ax.set_ylim(0.0, 1.01)
+ax.set_xlim(-1, x_right)
 ax.set_title(f"Tool {test_tool} — Hole {hole_viz} — p ≥ {probability_viz}")
 ax.grid(alpha=0.2)
-ax.legend(loc="upper left", fontsize=8)
+ax.legend(loc="lower right", fontsize=10)
 
 plt.tight_layout()
 plt.show()
@@ -197,7 +200,7 @@ all_models = models_freq + ["bayes"]
 
 groups = {
     m: detection_df[detection_df["model"] == m][col].dropna().values
-    for m in all_models
+    for m in all_models 
 }
 
 # ---- LSD computation ----
@@ -217,7 +220,7 @@ lsd       = t_crit * np.sqrt(2 * mse / n_per)
 lev_stat, p_levene = stats.levene(*[g for g in valid.values()])
 
 # ---- Figure ----
-fig, (ax_lsd, ax_box) = plt.subplots(1, 2, figsize=(13, 5), sharey=True)
+fig, (ax_lsd, ax_box) = plt.subplots(1, 2, figsize=(13, 5), sharey=False)
 x_pos = np.arange(len(all_models))
 rng   = np.random.default_rng(42)
 
