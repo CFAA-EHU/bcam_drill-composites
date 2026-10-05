@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import scipy
 from sklearn.preprocessing import StandardScaler
+
 import cmdstanpy
 import matplotlib
 import matplotlib.pyplot as plt
@@ -16,6 +17,7 @@ import helper
 
 matplotlib.use("TkAgg")
 def _configure_cmdstan_from_env() -> None:
+
     """Ensure cmdstanpy can find CmdStan installed inside the active env."""
     if os.environ.get('CMDSTAN'):
         return
@@ -47,130 +49,184 @@ features_tools = helper.get_features(
     {k: data_tools[k] for k in tools},
     dt
 )
-X_tools, y_tools = helper.get_stable_features(
-    features_tools,
-    frac_holes=1.,
-    frac_times=0.01,
-    seed=1234,
-)
 
-# %%
-# === Detect change ====
-tool = 5
-fdata = features_tools[tool][:, 0, :]
+#%%
+fs       = 1/dt
+IDLE_N   = 2000   # 200ms para estimar baseline
+K_SIGMA  = 5.0     
+MIN_T    = 14000   # ignore false positives before 1.4s
 
-fig, axs = plt.subplots()
-axst = axs.twinx()
+t_star1 = {}
 
-h = np.array([3])
-axs.plot(fdata[h].T, label='smooth', color='b')
-axst.plot((np.diff(fdata[h], n=1, axis=-1).T/dt)**2, label='diff', color='r')
-axs.set_ylabel('smooth', color='b')
-axst.set_ylabel('diff', color='r')
+for tool in [2, 3, 4, 5]:
+    lp     = features_tools[tool][:, 0, :]
+    n_holes, n_ts = lp.shape
+    t1     = np.full(n_holes, -1, dtype=int)
 
-# Draw a horizontal line at twin y-axis at 0.5e6.
-axst.axhline(2e5, color='m', linestyle='--')
+    for h in range(n_holes):
+        sig   = lp[h]
+        theta = sig[:IDLE_N].mean() + K_SIGMA * sig[:IDLE_N].std()
+        cross = np.where(sig[MIN_T:] > theta)[0]   # búsqueda tras 1.4s
+        if len(cross):
+            t1[h] = cross[0] + MIN_T               # reajustar índice
 
+    t_star1[tool] = t1
+    valid = t1[t1 > 0]
+    print(
+        f"T{tool}  detectados {len(valid)}/{n_holes} | "
+        f"media {valid.mean():.0f} s ({valid.mean()/fs*1e3:.1f} ms) | "
+        f"std {valid.std():.0f} s ({valid.std()/fs*1e3:.1f} ms)"
+    )
+
+#%%
+fig, axs = plt.subplots(4, 4, figsize=(14, 10), sharey='row')
+for i, tool in enumerate([2, 3, 4, 5]):
+    lp = features_tools[tool][:, 0, :]
+    for j, h in enumerate([0, 10, 99, 151]):
+        ax = axs[i, j]
+        ax.plot(lp[h], lw=0.7, color='steelblue')
+        t1 = t_star1[tool][h]
+        if t1 > 0:
+            ax.axvline(t1, color='crimson', lw=1.5, label=f't*₁={t1/fs*1e3:.0f} ms')
+        ax.set_title(f'T{tool} | agujero {h}')
+        ax.legend(fontsize=7)
+plt.tight_layout()
 plt.show()
 
-# %%
-tools_train = [2, 3, 5]
-X = np.vstack([X_tools[tool] for tool in tools_train])
-y = np.hstack([y_tools[tool] for tool in tools_train])
-sc = StandardScaler()
-X = sc.fit_transform(X)
+#%%
+entry_material = {2: 'c', 3: 'a', 4: 'a', 5: 'c'}
 
-data = {
-    'N': X.shape[0],
-    'K': X.shape[1],
-    'X': X,
-    'y': y,
+cuts_ = {
+    (2, 'a'): (int(36e3), int(42e3)),
+    (2, 'c'): (int(24e3), int(30e3)),
+    (3, 'a'): (int(19e3), int(25e3)),
+    (3, 'c'): (int(31e3), int(37e3)),
+    (4, 'a'): (int(19e3), int(25e3)),
+    (4, 'c'): (int(31e3), int(37e3)),
+    (5, 'a'): (int(36e3), int(42e3)),
+    (5, 'c'): (int(24e3), int(30e3)),
 }
 
-fmodel = os.path.join('src', 'logit.stan')
-stan_model = cmdstanpy.CmdStanModel(stan_file=fmodel)
+# ── Normalización: cero = zona estable del primer material (per-hole) ─────────
+lp_norm = {}
+for tool in [2, 3, 4, 5]:
+    lp   = features_tools[tool][:, 0, :]
+    mat1 = entry_material[tool]
+    m0, m1 = cuts_[(tool, mat1)]                       # zona estable 1er material
+    lo   = lp[:, m0:m1].mean(axis=1, keepdims=True)   # media por agujero
+    lp_norm[tool] = lp - lo                            # primer plateau → 0
 
-mode_fit = stan_model.optimize(
-    data=data,
-    jacobian=True,
-)
-fit_model = stan_model.laplace_sample(
-    data=data,
-    mode=mode_fit,
-    draws=100,
-    jacobian=True,
-)
+# ── t*_2 via derivada cuadrada, búsqueda desde m1 de cuts_ ───────────────────
+K_DERIV2  = 8.0
+END_GUARD = 2_000
+PERSIST_N = 60
 
-# %%
-# === Plot mode model ===
-beta = mode_fit.stan_variable('beta')
-bias = mode_fit.stan_variable('bias')
+t_star2 = {}
+for tool in [2, 3, 4, 5]:
+    lp_n      = lp_norm[tool]          # cero = media zona estable 1er material
+    n_holes, n_ts = lp_n.shape
+    t2        = np.full(n_holes, -1, dtype=int)
 
-X_proj = beta@X.T + bias
-sigmoid = scipy.special.expit
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
+    dlp2      = np.gradient(lp_n, axis=1) ** 2
 
-# Plot histogram of projections for each class
-axs.hist(X_proj[y == 0], bins=30, label='Aluminum')
-axs.hist(X_proj[y == 1], bins=30, label='CPRF')
+    mat1      = entry_material[tool]
+    m0, m1    = cuts_[(tool, mat1)]    # m1 = fin zona estable 1er material
 
-axs.legend()
-axs.set_xlabel('Projection onto SVM coefficients')
+    for h in range(n_holes):
+        end = n_ts - END_GUARD
+        if m1 >= end:
+            continue
+
+        noise_var = dlp2[h, m0:m1].mean()
+        if noise_var == 0:
+            continue
+        theta = K_DERIV2 * noise_var
+
+        seg  = dlp2[h, m1:end]        # búsqueda desde m1
+        mask = seg > theta
+
+        conv = np.convolve(mask.astype(np.int8),
+                           np.ones(PERSIST_N, dtype=np.int8), mode='valid')
+        hits = np.where(conv >= PERSIST_N)[0]
+        if len(hits):
+            t2[h] = hits[0] + m1
+
+    t_star2[tool] = t2
+
+
+
+#%%
+HOLES = list(range(141, 150))   # ← cambia el rango o lista concreta, ej. [100,105,110,...]
+
+n_holes_plot = len(HOLES)
+fig, axes = plt.subplots(n_holes_plot, 4,
+                         figsize=(16, n_holes_plot * 2),
+                         sharey=False)
+fig.suptitle(f'Auditoría agujeros {HOLES[0]}–{HOLES[-1]}', fontsize=12, fontweight='bold')
+
+for ri, hole in enumerate(HOLES):
+    for ci, tool in enumerate(tools):
+        ax  = axes[ri, ci]
+        sig = lp_norm[tool][hole]
+        t   = np.arange(len(sig)) / fs * 1e3
+
+        ax.plot(t, sig, color='gray', lw=0.5, alpha=0.8)
+
+        t1 = t_star1[tool][hole]
+        t2 = t_star2[tool][hole]
+
+        if t1 > 0:
+            ax.axvline(t1 / fs * 1e3, color='steelblue', lw=1.2)
+        if t2 > 0:
+            ax.axvline(t2 / fs * 1e3, color='tomato',    lw=1.2)
+
+        # título solo en la primera fila
+        if ri == 0:
+            ax.set_title(f'T{tool} entry={entry_material[tool].upper()}', fontsize=9)
+
+        # etiqueta de agujero solo en la primera columna
+        if ci == 0:
+            ax.set_ylabel(f'h={hole}', fontsize=8, rotation=0, labelpad=28)
+
+        ax.set_yticks([0, 0.5, 1])
+        ax.tick_params(labelsize=6)
+        ax.grid(True, alpha=0.25)
+
+        # tiempos detectados en texto pequeño
+        txt = ''
+        if t1 > 0: txt += f't1={t1/fs*1e3:.0f}'
+        if t2 > 0: txt += f'  t2={t2/fs*1e3:.0f}'
+        ax.set_title(txt if ri > 0 else f'T{tool} entry={entry_material[tool].upper()}\n{txt}',
+                     fontsize=6)
+
+plt.tight_layout()
 plt.show()
 
-# %%
-# === Plot draws model ===
-draws = fit_model.draws_xr().drop_vars('trans')
-beta = draws['beta'].to_numpy()
-bias = draws['bias'].to_numpy()
-del draws
 
-test_tool = np.setdiff1d(tools, tools_train)[0]
-X_test = sc.transform(X_tools[test_tool])
-sigmoid = scipy.special.expit
-X_proj = np.mean(
-    sigmoid(X_test @ beta.T + bias[None, :]),
-    axis=1,
-)
+#%%
+import json, numpy as np
 
-fig, axs = plt.subplots(ncols=1)
-axst = axs.twinx()
+# ── empaquetar detecciones ────────────────────────────────────────────────────
+contact_points = {
+    int(tool): {
+        't1': t_star1[tool].tolist(),   # lista de ints, -1 = no detectado
+        't2': t_star2[tool].tolist(),
+    }
+    for tool in [2, 3, 4, 5]
+}
 
-# Plot histogram of projections for each class
-axs.hist(X_proj, bins=30, label='Aluminum')
+# metadata útil para reproducibilidad
+contact_points['_meta'] = {
+    'fs': 10_000,
+    'entry_material': entry_material,      # {2:'c', 3:'a', 4:'a', 5:'c'}
+    'cuts': {f'{t},{m}': list(v) for (t, m), v in cuts_.items()},
+    'K_DERIV2': K_DERIV2,
+    'PERSIST_N': PERSIST_N,
+}
 
-axs.legend()
-axs.set_xlabel('Projection onto SVM coefficients')
-plt.show()
+# guardar
+with open('contact_points.json', 'w') as f:
+    json.dump(contact_points, f, indent=2)
 
-# %%
-# === Detect material online ===
-draws = fit_model.draws_xr().drop_vars('trans')
-beta = draws['beta'].to_numpy()
-bias = draws['bias'].to_numpy()
-del draws
-
-test_tool = np.setdiff1d(tools, tools_train)[0]
-fdata = features_tools[test_tool]
-
-fc = (np.diff(fdata[:, 0, :], n=1, axis=-1)/dt)**2
-delta = 1e5
-
-# Find first index where fc > delta
-id_change = np.argmax(fc > delta, axis=-1)
-delay = 4500
-X_test = np.take_along_axis(fdata, id_change[:, None, None] + delay, axis=-1)[..., 0]
-X_test = sc.transform(X_test)
-y_pred = np.mean(
-    sigmoid(X_test @ beta.T + bias[None, :]),
-    axis=1
-)
-
-fig, axs = plt.subplots(ncols=1)
-axs.hist(y_pred, bins=30, label=entry_material[test_tool])
-axs.legend()
-
-plt.show()
-
+print("Guardado contact_points.json")
 # %%

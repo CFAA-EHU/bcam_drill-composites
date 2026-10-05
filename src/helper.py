@@ -5,22 +5,10 @@ import os
 import re
 import json
 
-from xgboost import XGBClassifier
-
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
 
 import scipy
-from scipy.stats import randint, uniform, loguniform
-
-from sklearn.preprocessing import StandardScaler
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import StratifiedGroupKFold, RandomizedSearchCV
-from sklearn.linear_model import LogisticRegression
-from sklearn.svm import SVC
-from sklearn.ensemble import RandomForestClassifier
 
 ptrn = re.compile(
     r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P(?P<p>\d+)_C(?P<col>\d+)_L1')
