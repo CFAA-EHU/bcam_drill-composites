@@ -2,6 +2,7 @@
 # ==== Import packages ====
 import os
 import sys
+import json
 from pathlib import Path
 
 import numpy as np
@@ -52,7 +53,7 @@ features_tools = helper.get_features(
 
 #%%
 fs       = 1/dt
-IDLE_N   = 2000   # 200ms para estimar baseline
+IDLE_N   = 2000   # 200ms for estimating baseline
 K_SIGMA  = 5.0     
 MIN_T    = 14000   # ignore false positives before 1.4s
 
@@ -66,17 +67,13 @@ for tool in [2, 3, 4, 5]:
     for h in range(n_holes):
         sig   = lp[h]
         theta = sig[:IDLE_N].mean() + K_SIGMA * sig[:IDLE_N].std()
-        cross = np.where(sig[MIN_T:] > theta)[0]   # búsqueda tras 1.4s
+        cross = np.where(sig[MIN_T:] > theta)[0]   
         if len(cross):
-            t1[h] = cross[0] + MIN_T               # reajustar índice
+            t1[h] = cross[0] + MIN_T               # reindex
 
     t_star1[tool] = t1
     valid = t1[t1 > 0]
-    print(
-        f"T{tool}  detectados {len(valid)}/{n_holes} | "
-        f"media {valid.mean():.0f} s ({valid.mean()/fs*1e3:.1f} ms) | "
-        f"std {valid.std():.0f} s ({valid.std()/fs*1e3:.1f} ms)"
-    )
+
 
 #%%
 fig, axs = plt.subplots(4, 4, figsize=(14, 10), sharey='row')
@@ -107,7 +104,7 @@ cuts_ = {
     (5, 'c'): (int(24e3), int(30e3)),
 }
 
-# ── Normalización: cero = zona estable del primer material (per-hole) ─────────
+
 lp_norm = {}
 for tool in [2, 3, 4, 5]:
     lp   = features_tools[tool][:, 0, :]
@@ -116,21 +113,21 @@ for tool in [2, 3, 4, 5]:
     lo   = lp[:, m0:m1].mean(axis=1, keepdims=True)   # media por agujero
     lp_norm[tool] = lp - lo                            # primer plateau → 0
 
-# ── t*_2 via derivada cuadrada, búsqueda desde m1 de cuts_ ───────────────────
+
 K_DERIV2  = 8.0
 END_GUARD = 2_000
 PERSIST_N = 60
 
 t_star2 = {}
 for tool in [2, 3, 4, 5]:
-    lp_n      = lp_norm[tool]          # cero = media zona estable 1er material
+    lp_n      = lp_norm[tool]          # normalizing
     n_holes, n_ts = lp_n.shape
     t2        = np.full(n_holes, -1, dtype=int)
 
     dlp2      = np.gradient(lp_n, axis=1) ** 2
 
     mat1      = entry_material[tool]
-    m0, m1    = cuts_[(tool, mat1)]    # m1 = fin zona estable 1er material
+    m0, m1    = cuts_[(tool, mat1)]    #stable zone
 
     for h in range(n_holes):
         end = n_ts - END_GUARD
@@ -142,7 +139,7 @@ for tool in [2, 3, 4, 5]:
             continue
         theta = K_DERIV2 * noise_var
 
-        seg  = dlp2[h, m1:end]        # búsqueda desde m1
+        seg  = dlp2[h, m1:end]        # 
         mask = seg > theta
 
         conv = np.convolve(mask.astype(np.int8),
@@ -204,9 +201,6 @@ plt.show()
 
 
 #%%
-import json, numpy as np
-
-# ── empaquetar detecciones ────────────────────────────────────────────────────
 contact_points = {
     int(tool): {
         't1': t_star1[tool].tolist(),   # lista de ints, -1 = no detectado
@@ -225,8 +219,6 @@ contact_points['_meta'] = {
 }
 
 # guardar
-with open('contact_points.json', 'w') as f:
-    json.dump(contact_points, f, indent=2)
+#with open('contact_points.json', 'w') as f:
+#    json.dump(contact_points, f, indent=2)
 
-print("Guardado contact_points.json")
-# %%
