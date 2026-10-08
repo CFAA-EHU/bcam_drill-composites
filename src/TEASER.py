@@ -9,7 +9,7 @@ import numpy as np
 from pathlib import Path
 
 from aeon.classification.early_classification import TEASER
-from aeon.classification.dictionary_based import WEASEL
+from aeon.classification.interval_based import TimeSeriesForestClassifier
 
 #%%
 # == Constants ====
@@ -39,7 +39,7 @@ def teaser_fold(X_tr_full, X_te_full, y_tr,
 
     clf = TEASER(
         classification_points=class_pts,
-        estimator=WEASEL(window_inc=4, p_threshold=0.01, support_probabilities=True),
+        estimator=TimeSeriesForestClassifier(n_estimators=10),
     )
     try:
         clf.fit(X_tr_full[ok_tr], y_tr[ok_tr])

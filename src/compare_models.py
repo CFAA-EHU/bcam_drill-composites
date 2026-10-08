@@ -124,7 +124,7 @@ hold = np.load("probs_hold.npz")
 
 y_all    = dev["y"].astype(int)
 idx_dev  = dev["idx_dev"]
-idx_hold = hold["idx_hold"]
+idx_hold = hold["idx_hold"] 
 y_dev    = y_all[idx_dev]
 y_hold   = hold["y"].astype(int)
 
@@ -138,6 +138,7 @@ models_dev = [
     ("Bayes LR Raw", dev["P_A"] [:, idx_dev]),
     ("Bayes LR IIR", dev["P_Bp"][:, idx_dev]),
     ("MiniRocket",   dev["P_MR"][:, idx_dev]),
+    ("TEASER",      dev["P_TE"][:, idx_dev])
 ]
 
 models_hold = [
@@ -145,6 +146,7 @@ models_hold = [
     ("Bayes LR Raw", hold["P_A"]),
     ("Bayes LR IIR", hold["P_Bp"]),
     ("MiniRocket",   hold["P_MR"]),
+    ("TEASER",      hold["P_TE"])
 ]
 
 dev_rows  = make_rows(models_dev,  y_dev,  SNAPS_REP, N_SNAPS)
