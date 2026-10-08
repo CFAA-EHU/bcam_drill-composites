@@ -1,0 +1,477 @@
+#%%
+# ==== Imports ====
+import time
+import json
+import helper
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+import cmdstanpy
+from sklearn.linear_model      import RidgeClassifier, RidgeClassifierCV
+from sklearn.metrics           import accuracy_score, roc_auc_score, f1_score
+from aeon.transformations.collection.convolution_based import MiniRocket
+from scipy.special import expit
+
+#%%
+# ==== Setup ====
+TOOLS     = [2, 3, 4, 5]
+TOOLS_DEV = [2, 3, 4]
+TOOL_HOLD = 5
+SNAP_SAMP = 100
+N_SNAPS   = 20
+N_DRAWS   = 500
+WIN_SAMP = N_SNAPS * SNAP_SAMP
+C_FIXED   = 0.1
+THR       = 0.5
+N_BOOT    = 500
+SNAPS_REP = np.arange(0, N_SNAPS, 1)   # snaps reportados: 0,2,4,…,18
+RNG       = np.random.default_rng(42)
+dt        = 1 / 10000
+MAX_DELAY = 65
+CH_MR     = [0, 1, 2, 3, 4, 5]             
+TAU_LEVELS = [0.90, 0.95, 0.99]
+PRIOR_SD  = 1.0    # 
+C_RIDGE   = 2.0    # 
+
+# Factor for sampling size in build_features (raw and iir)
+FACTOR_RAW = 10   # n_raw_s = 10·(s+1)  →  10 … 300 features
+FACTOR_IIR =  5   # n_iir_s = 5·(s+1)·6 →  30 … 900 features
+
+
+# Random number generator for reproducibility
+RNG = np.random.default_rng(42)
+
+#%%
+# ==== Functions ====
+def build_events(t_star1, t_star2, entry_material, tools):
+    label_map = {'a': 1, 'c': 0}
+    y_l, tl_l, hl_l, el_l, ts_l = [], [], [], [], []
+    for tool in tools:
+        mat1 = entry_material[tool]
+        mat2 = 'a' if mat1 == 'c' else 'c'
+        for h in range(len(t_star1[tool])):
+            for t_star, mat, ev in [(t_star1[tool][h], mat1, 1),
+                                     (t_star2[tool][h], mat2, 2)]:
+                if t_star < 0:
+                    continue
+                y_l.append(label_map[mat]); tl_l.append(tool)
+                hl_l.append(h);             el_l.append(ev)
+                ts_l.append(int(t_star))
+    return (np.array(y_l,   dtype=np.int8),
+            np.array(tl_l,  dtype=np.int8),
+            np.array(hl_l,  dtype=np.int16),
+            np.array(el_l,  dtype=np.int8),
+            np.array(ts_l,  dtype=np.int32))
+
+def build_features(features_tools, data_tools,
+                   tool_id, hole_id, tstar,
+                   n_snaps=N_SNAPS, snap_samp=SNAP_SAMP,
+                   max_delay=MAX_DELAY,
+                   factor_raw=FACTOR_RAW, factor_iir=FACTOR_IIR,
+                   rng=None):
+    rng      = rng or np.random.default_rng(42)
+    win_samp = n_snaps * snap_samp
+    n_ev     = len(tstar)
+
+    # Dimensión máxima (en el último snap)
+    max_raw = factor_raw * n_snaps           # 300
+    max_iir = factor_iir * n_snaps * 6      # 900
+
+    X_raw = np.full((n_snaps, n_ev, max_raw), np.nan, dtype=np.float32)
+    X_iir = np.full((n_snaps, n_ev, max_iir), np.nan, dtype=np.float32)
+
+    for i in range(n_ev):
+        tool = int(tool_id[i]);  h = int(hole_id[i])
+        ts   = int(tstar[i]) - max_delay
+        ts_r = ts + max_delay
+        if ts < 0 or ts + win_samp > features_tools[tool].shape[2]:
+            continue
+        if ts_r < 0 or ts_r + win_samp > data_tools[tool].shape[1]:
+            continue
+        raw_win = data_tools[tool][h, ts_r : ts_r + win_samp]
+        iir_win = features_tools[tool][h, :,  ts   : ts   + win_samp]
+
+        for s in range(n_snaps):
+            n_acc   = (s + 1) * snap_samp   # muestras disponibles
+            n_r     = factor_raw * (s + 1)  # muestras a tomar (raw)
+            n_i     = factor_iir * (s + 1)  # timepoints a tomar (IIR)
+
+            idx_r = rng.choice(n_acc, n_r, replace=False)
+            idx_i = rng.choice(n_acc, n_i, replace=False)
+
+            X_raw[s, i, :n_r]     = raw_win[idx_r].astype(np.float32)
+            X_iir[s, i, :n_i * 6] = iir_win[:, idx_i].ravel().astype(np.float32)
+
+    return X_raw, X_iir
+
+def build_ts_snap(features_tools, tool_id, hole_id, tstar,
+                  channels, n_samp, max_delay=65):
+    
+    n_ev = len(tstar);  n_ch = len(channels)
+    X    = np.full((n_ev, n_ch, n_samp), np.nan, dtype=np.float32)
+    for i in range(n_ev):
+        tool = int(tool_id[i]);  h = int(hole_id[i])
+        ts   = int(tstar[i]) - max_delay
+        if ts < 0 or ts + n_samp > features_tools[tool].shape[2]:
+            continue
+        for ci, ch in enumerate(channels):
+            X[i, ci] = features_tools[tool][h, ch, ts:ts + n_samp]
+    return X
+
+
+def get_metrics(y, p, thr=0.5):
+    if len(np.unique(y)) < 2 or np.ptp(p) < 1e-9:
+        return accuracy_score(y, p >= thr), 0.5, f1_score(y, p >= thr)
+    return (accuracy_score(y, p >= thr),
+            roc_auc_score(y, p),
+            f1_score(y, p >= thr))
+
+
+def boot_ci(y, p, n_boot=500, thr=0.5, rng=None):
+    rng = rng or np.random.default_rng(42)
+    n   = len(y)
+    acc_b = np.full(n_boot, np.nan)
+    auc_b = np.full(n_boot, np.nan)
+    f1_b  = np.full(n_boot, np.nan)
+    for i in range(n_boot):
+        idx = rng.integers(0, n, n);  yb, pb = y[idx], p[idx]
+        if yb.sum() in (0, n):
+            continue
+        acc_b[i] = accuracy_score(yb, pb >= thr)
+        auc_b[i] = roc_auc_score(yb, pb)
+        f1_b[i]  = f1_score(yb, pb >= thr)
+    lo = lambda v: np.nanpercentile(v, 2.5)
+    hi = lambda v: np.nanpercentile(v, 97.5)
+    return lo(acc_b), hi(acc_b), lo(auc_b), hi(auc_b), lo(f1_b), hi(f1_b)
+
+
+def post_ci(y, draws, thr=0.5):
+    n_draws = draws.shape[1]
+    acc_d = np.full(n_draws, np.nan)
+    auc_d = np.full(n_draws, np.nan)
+    f1_d  = np.full(n_draws, np.nan)
+    for d in range(n_draws):
+        pd_ = draws[:, d]
+        if np.any(~np.isfinite(pd_)) or pd_.max() - pd_.min() < 1e-9:
+            continue
+        acc_d[d] = accuracy_score(y, pd_ >= thr)
+        auc_d[d] = roc_auc_score(y, pd_)
+        f1_d[d]  = f1_score(y, pd_ >= thr)
+    lo = lambda v: np.nanpercentile(v, 2.5)
+    hi = lambda v: np.nanpercentile(v, 97.5)
+    return lo(acc_d), hi(acc_d), lo(auc_d), hi(auc_d), lo(f1_d), hi(f1_d)
+
+
+def freq_fold(X_tr, X_te, y_tr, n_boot=N_BOOT, C=C_RIDGE, rng=None):
+    rng = rng or np.random.default_rng(42)
+
+    ok_tr = np.isfinite(X_tr).all(axis=1)
+    ok_te = np.isfinite(X_te).all(axis=1)
+    X_tr_c = X_tr[ok_tr];  y_tr_c = y_tr[ok_tr]
+
+    p_out   = np.full(len(X_te),          np.nan, dtype=np.float32)
+    drw_out = np.full((len(X_te), n_boot), np.nan, dtype=np.float32)
+
+    if len(X_tr_c) == 0 or len(np.unique(y_tr_c)) < 2 or ok_te.sum() == 0:
+        return p_out, drw_out
+
+    mu, sd  = X_tr_c.mean(0), X_tr_c.std(0) + 1e-8
+    Xtr_z   = (X_tr_c - mu) / sd
+    Xte_z   = (X_te[ok_te] - mu) / sd
+
+    N_tr    = len(y_tr_c)
+    alpha   = 1.0 / C
+    p_draws = np.full((ok_te.sum(), n_boot), np.nan, dtype=np.float32)
+    clf = RidgeClassifier(alpha=alpha)
+    for b in range(n_boot):
+        idx = rng.integers(0, N_tr, N_tr)
+        Xb, yb = Xtr_z[idx], y_tr_c[idx]
+        if len(np.unique(yb)) < 2:
+            continue
+        clf.fit(Xb, yb)
+        score = clf.decision_function(Xte_z)
+        p_draws[:, b] = expit(score).astype(np.float32)
+
+    drw_out[ok_te] = p_draws
+    p_out[ok_te]   = np.nanmean(p_draws, axis=1).astype(np.float32)
+    return p_out, drw_out
+
+def bayes_fold(sm, X_tr, X_te, y_tr, n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=None):
+    rng = rng or np.random.default_rng(42)
+
+    ok_tr = np.isfinite(X_tr).all(axis=1)
+    ok_te = np.isfinite(X_te).all(axis=1)
+    X_tr_c = X_tr[ok_tr];  y_tr_c = y_tr[ok_tr]
+
+    p_out   = np.full(len(X_te),           np.nan, dtype=np.float32)
+    drw_out = np.full((len(X_te), n_draws), np.nan, dtype=np.float32)
+
+    if len(X_tr_c) == 0 or len(np.unique(y_tr_c)) < 2 or ok_te.sum() == 0:
+        return p_out, drw_out
+
+    mu, sd   = X_tr_c.mean(0), X_tr_c.std(0) + 1e-8
+    Xtr_z    = (X_tr_c - mu) / sd
+    Xte_z    = (X_te[ok_te] - mu) / sd
+
+    dat  = {"N": len(y_tr_c), "D": X_tr_c.shape[1],
+            "X": Xtr_z.tolist(), "y": y_tr_c.tolist(),
+            "prior_sd": prior_sd}
+    opt  = sm.optimize(data=dat, jacobian=True)
+    lap  = sm.laplace_sample(data=dat, jacobian=True, mode=opt, draws=n_draws)
+    drw  = lap.draws_pd()
+    Beta  = drw[[c for c in drw if c.startswith("beta[")]].values
+    Alpha = drw[[c for c in drw if c.startswith("alpha")]].values.ravel()
+
+    valid     = np.isfinite(Beta).all(axis=1) & np.isfinite(Alpha)
+    valid_idx = np.where(valid)[0]
+    if len(valid_idx) == 0:
+        return p_out, drw_out
+
+    idx   = rng.choice(valid_idx, size=n_draws, replace=(len(valid_idx) < n_draws))
+    Beta  = Beta[idx];  Alpha = Alpha[idx]
+    p_draws = expit(Xte_z @ Beta.T + Alpha).astype(np.float32)
+
+    drw_out[ok_te] = p_draws
+    p_out[ok_te]   = p_draws.mean(axis=1).astype(np.float32)
+    return p_out, drw_out
+
+
+def fmt(pt, lo, hi):
+    return f"{pt:.3f} [{lo:.3f}, {hi:.3f}]"
+
+
+#%%
+# ==== Load data ====
+tools  = np.array([2, 3, 4, 5])
+
+data_tools = {}
+for tool in tools:
+    files      = helper.get_files('Kistler', tool)
+    data, dt   = helper.clean_data(files, ['Fz'])
+    data       = data[:, 0, :]    # (n_holes, n_ts) — ya sale (holes, 1, ts) de clean_data
+    data      -= data[:, :5000].mean(axis=1, keepdims=True)
+    data_tools[tool] = data
+
+features_tools = helper.get_features(
+    {k: data_tools[k] for k in tools}, dt
+)   # {tool: (n_holes, 6, n_ts)}
+
+entry_material = helper.entry_material_   # {2:'c', 3:'a', 4:'a', 5:'c'}
+cuts_          = helper.cuts_
+
+# Import cutting points for every hole and tool
+with open('contact_points.json') as f:
+    cp = json.load(f)
+cp.pop('_meta', None)
+
+t_star1 = {int(k): np.array(v['t1']) for k, v in cp.items()}
+t_star2 = {int(k): np.array(v['t2']) for k, v in cp.items()}
+
+
+#%%
+# ==== Build dataset ====
+y, tool_id, hole_id, ev_id, tstar = build_events(
+    t_star1, t_star2, entry_material, TOOLS
+)
+n_all = len(y)
+print(f"Eventos: {n_all}  Al:{(y==1).sum()}  CFRP:{(y==0).sum()}")
+
+WIN_SAMP_EV = N_SNAPS * SNAP_SAMP
+N_CH        = features_tools[TOOLS[0]].shape[1]   # 6
+
+raw_ev = np.full((n_all, WIN_SAMP_EV),       np.nan, dtype=np.float32)
+iir_ev = np.full((n_all, N_CH, WIN_SAMP_EV), np.nan, dtype=np.float32)
+
+for i in range(n_all):
+    tool = int(tool_id[i]);  h = int(hole_id[i])
+    ts   = int(tstar[i]) - MAX_DELAY
+    ts_r = ts + MAX_DELAY
+    sig  = features_tools[tool][h]
+    if ts < 0 or ts + WIN_SAMP_EV > sig.shape[1]:
+        continue
+    if ts_r < 0 or ts_r + WIN_SAMP_EV > data_tools[tool].shape[1]:
+        continue
+    raw_ev[i] = data_tools[tool][h, ts_r : ts_r + WIN_SAMP_EV]
+    iir_ev[i] = sig[:, ts : ts + WIN_SAMP_EV]
+
+np.savez("events.npz",
+         raw  = raw_ev,
+         iir  = iir_ev,
+         y    = y.astype(np.int8),
+         tool = tool_id.astype(np.int8),
+         hole = hole_id.astype(np.int16))
+print(f"events.npz  raw={raw_ev.shape}  iir={iir_ev.shape}")
+
+# ==== Snap features ====
+X_raw, X_iir = build_features(
+    features_tools, data_tools,
+    tool_id, hole_id, tstar,
+    n_snaps=N_SNAPS, snap_samp=SNAP_SAMP, max_delay=MAX_DELAY
+)
+print(f"X_raw={X_raw.shape}  X_iir={X_iir.shape}")
+
+# ==== Índices LOTO ====
+idx_dev  = np.where(tool_id != TOOL_HOLD)[0]
+idx_hold = np.where(tool_id == TOOL_HOLD)[0]
+y_dev    = y[idx_dev]
+y_hold   = y[idx_hold]
+n_dev    = len(y_dev)
+n_hold   = len(idx_hold)
+
+loto = {g: {"tr": np.where((tool_id != g) & (tool_id != TOOL_HOLD))[0],
+             "te": np.where(tool_id == g)[0]}
+        for g in TOOLS_DEV}
+
+g2loc  = {g: i for i, g in enumerate(idx_dev)}
+te_loc = lambda te: np.array([g2loc[i] for i in te])
+
+# Stan
+sm = cmdstanpy.CmdStanModel(stan_file="src/logit_dyn.stan")
+
+# ==== Arrays LOTO (n_all para mantener índices globales) ====
+kw = dict(dtype=np.float32)
+P_Fr    = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_Fr_lo = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_Fr_hi = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_A     = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_A_lo  = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_A_hi  = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_Bp    = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_Bp_lo = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_Bp_hi = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_MR    = np.full((N_SNAPS, n_all), np.nan, **kw)
+
+# ==== Arrays Holdout ====
+P_Fr_h = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_A_h  = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_Bp_h = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_MR_h = np.full((N_SNAPS, n_hold), np.nan, **kw)
+
+metric_rows = []
+
+
+# LOTO loop
+print("\n── LOTO ──")
+t0 = time.time()
+
+for s in range(N_SNAPS):
+    n_samp = (s + 1) * SNAP_SAMP
+    n_r = FACTOR_RAW * (s + 1)
+    n_i = FACTOR_IIR * (s + 1) * 6
+
+    draws_Fr = np.full((n_dev, N_DRAWS), np.nan, **kw)
+    draws_A  = np.full((n_dev, N_DRAWS), np.nan, **kw)
+    draws_Bp = np.full((n_dev, N_DRAWS), np.nan, **kw)
+
+    X_ts  = build_ts_snap(features_tools, tool_id, hole_id, tstar,
+                          CH_MR, n_samp, MAX_DELAY)
+    valid = np.isfinite(X_ts).all(axis=(1, 2))
+
+    for g in TOOLS_DEV:
+        tr, te = loto[g]["tr"], loto[g]["te"]
+        tl     = te_loc(te)
+
+        # Freq LR Raw 
+        mn, drw = freq_fold(X_raw[s, tr, :n_r], X_raw[s, te, :n_r], y[tr],
+                            n_boot=N_DRAWS, C=C_RIDGE, rng=RNG)
+        P_Fr[s, te]    = mn
+        P_Fr_lo[s, te] = np.percentile(drw, 2.5,  axis=1)
+        P_Fr_hi[s, te] = np.percentile(drw, 97.5, axis=1)
+        draws_Fr[tl]   = drw
+
+        # Bayes LR Raw 
+        mn, drw = bayes_fold(sm, X_raw[s, tr, :n_r], X_raw[s, te, :n_r], y[tr],
+                             n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
+        P_A[s, te]    = mn
+        P_A_lo[s, te] = np.percentile(drw, 2.5,  axis=1)
+        P_A_hi[s, te] = np.percentile(drw, 97.5, axis=1)
+        draws_A[tl]   = drw
+
+        # Bayes LR IIR
+        mn, drw = bayes_fold(sm, X_iir[s, tr, :n_i], X_iir[s, te, :n_i], y[tr],
+                             n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
+        P_Bp[s, te]    = mn
+        P_Bp_lo[s, te] = np.percentile(drw, 2.5,  axis=1)
+        P_Bp_hi[s, te] = np.percentile(drw, 97.5, axis=1)
+        draws_Bp[tl]   = drw
+
+        # MiniRocket 
+        tr_v = tr[valid[tr]]
+        te_v = te[valid[te]]
+        if len(tr_v) > 0 and len(te_v) > 0 and len(np.unique(y[tr_v])) > 1:
+            mr  = MiniRocket(random_state=42)
+            mr.fit(X_ts[tr_v])
+            Ztr = mr.transform(X_ts[tr_v])
+            Zte = mr.transform(X_ts[te_v])
+            ok_col = np.isfinite(Ztr).all(0) & np.isfinite(Zte).all(0)
+            clf = RidgeClassifierCV(alphas=np.logspace(-3, 3, 10))
+            clf.fit(Ztr[:, ok_col], y[tr_v])
+            score = clf.decision_function(Zte[:, ok_col])
+            P_MR[s, te_v] = expit(score).astype(np.float32)
+
+
+    print(f"  snap {s:02d}/{N_SNAPS-1}  ({time.time()-t0:.1f}s)")
+
+np.savez("probs_dev.npz",
+         P_Fr=P_Fr, P_Fr_lo=P_Fr_lo, P_Fr_hi=P_Fr_hi,
+         P_A=P_A,   P_A_lo=P_A_lo,   P_A_hi=P_A_hi,
+         P_Bp=P_Bp, P_Bp_lo=P_Bp_lo, P_Bp_hi=P_Bp_hi,
+         P_MR=P_MR,
+         y=y.astype(np.int8), idx_dev=idx_dev, idx_hold=idx_hold)
+print(f"\nprobs_dev.npz guardado  ({time.time()-t0:.1f}s total)")
+
+
+# Holdout Tool 5 
+print("\n── Holdout Tool 5 ──")
+t0_h = time.time()
+
+for s in range(N_SNAPS):
+    n_samp = (s + 1) * SNAP_SAMP
+    n_r = FACTOR_RAW * (s + 1)
+    n_i = FACTOR_IIR * (s + 1) * 6
+
+
+    # Freq LR Raw
+    mn, _ = freq_fold(X_raw[s, idx_dev, :n_r], X_raw[s, idx_hold, :n_r],
+                      y_dev, n_boot=N_DRAWS, C=C_RIDGE, rng=RNG)
+    P_Fr_h[s] = mn
+
+    # Bayes LR Raw 
+    mn, _ = bayes_fold(sm, X_raw[s, idx_dev, :n_r], X_raw[s, idx_hold, :n_r],
+                       y_dev, n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
+    P_A_h[s] = mn
+
+    # Bayes LR IIR 
+    mn, _ = bayes_fold(sm, X_iir[s, idx_dev, :n_i], X_iir[s, idx_hold, :n_i],
+                       y_dev, n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
+    P_Bp_h[s] = mn
+
+    # MiniRocket 
+    X_ts_h  = build_ts_snap(features_tools, tool_id, hole_id, tstar,
+                            CH_MR, n_samp, MAX_DELAY)
+    valid_h = np.isfinite(X_ts_h).all(axis=(1, 2))
+    tr_v    = idx_dev[valid_h[idx_dev]]
+    te_v    = idx_hold[valid_h[idx_hold]]
+    if len(tr_v) > 0 and len(te_v) > 0 and len(np.unique(y[tr_v])) > 1:
+        mr  = MiniRocket(random_state=42)
+        mr.fit(X_ts_h[tr_v])
+        Ztr = mr.transform(X_ts_h[tr_v])
+        Zte = mr.transform(X_ts_h[te_v])
+        ok_col = np.isfinite(Ztr).all(0) & np.isfinite(Zte).all(0)
+        clf = RidgeClassifierCV(alphas=np.logspace(-3, 3, 10))
+        clf.fit(Ztr[:, ok_col], y[tr_v])
+        score = clf.decision_function(Zte[:, ok_col])
+        loc_v = np.searchsorted(idx_hold, te_v)   # global → local en P_MR_h
+        P_MR_h[s, loc_v] = expit(score).astype(np.float32)
+
+    print(f"  hold snap {s:02d}/{N_SNAPS-1}  ({time.time()-t0_h:.1f}s)")
+
+np.savez("probs_hold.npz",
+         P_Fr=P_Fr_h, P_A=P_A_h, P_Bp=P_Bp_h, P_MR=P_MR_h,
+         y=y_hold.astype(np.int8), idx_hold=idx_hold)
+
+print(f"\nprobs_hold.npz guardado  ({time.time()-t0_h:.1f}s total)")
+
+

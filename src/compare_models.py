@@ -1,38 +1,55 @@
 #%%
-# ==== Chunk: Métricas LOTO — ACC, AUC, F1 + Bootstrap (A') ====
+# ==== Imports ====
 import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_auc_score, accuracy_score, f1_score
+import matplotlib.pyplot as plt
 
-# ---- Cargar predicciones dev ----
-ev      = np.load("events.npz")
-tool    = ev["tool"]
-y       = ev["y"]
+from sklearn.metrics           import accuracy_score, roc_auc_score, f1_score
+from scipy.special import expit
 
+#%%
+# ==== Setup ====
+TOOLS     = [2, 3, 4, 5]
+TOOLS_DEV = [2, 3, 4]
 TOOL_HOLD = 5
-idx_dev   = np.where(tool != TOOL_HOLD)[0]   # (912,)
-y_dev     = y[idx_dev]
+SNAP_SAMP = 100
+N_SNAPS   = 20
+WIN_SAMP = N_SNAPS * SNAP_SAMP
+THR       = 0.5
+N_BOOT    = 500
+SNAPS_REP = np.arange(0, N_SNAPS, 1)   # snaps reportados: 0,2,4,…,18
+RNG       = np.random.default_rng(42)
+dt        = 1 / 10000
+TAU_LEVELS = [0.90, 0.95, 0.99]
 
-probs  = np.load("probs_dev.npz")
-P_Ap   = probs["P_Ap"][:, idx_dev]    # slice aquí
-P_A    = probs["P_A"][:, idx_dev]
-P_Bp   = probs["P_Bp"][:, idx_dev]
+
+# Factor for sampling size in build_features (raw and iir)
+FACTOR_RAW = 10   
+FACTOR_IIR =  5   
+
+#%% 
+# === Functions ====
+
+def get_metrics(y, p, thr=0.5):
+    if len(np.unique(y)) < 2 or np.ptp(p) < 1e-9:
+        return accuracy_score(y, p >= thr), 0.5, f1_score(y, p >= thr)
+    return (accuracy_score(y, p >= thr),
+            roc_auc_score(y, p),
+            f1_score(y, p >= thr))
+
+def fmt(pt, lo, hi):
+    return f"{pt:.3f} [{lo:.3f}, {hi:.3f}]"
 
 
-# ---- Bootstrap CI para modelo A' ----
-N_BOOT = 500
-RNG    = np.random.default_rng(42)
-
-def _boot(y, p, n_boot=N_BOOT, thr=0.8):
-    n = len(y)
-    acc_b = np.empty(n_boot)
-    auc_b = np.empty(n_boot)
-    f1_b  = np.empty(n_boot)
+def boot_ci(y, p, n_boot=500, thr=0.5, rng=None):
+    rng = rng or np.random.default_rng(42)
+    n   = len(y)
+    acc_b = np.full(n_boot, np.nan)
+    auc_b = np.full(n_boot, np.nan)
+    f1_b  = np.full(n_boot, np.nan)
     for i in range(n_boot):
-        idx = RNG.integers(0, n, n)
-        yb, pb = y[idx], p[idx]
-        if yb.sum() in (0, n):           # muestra degenerada
-            acc_b[i] = auc_b[i] = f1_b[i] = np.nan
+        idx = rng.integers(0, n, n);  yb, pb = y[idx], p[idx]
+        if yb.sum() in (0, n):
             continue
         acc_b[i] = accuracy_score(yb, pb >= thr)
         auc_b[i] = roc_auc_score(yb, pb)
@@ -41,40 +58,169 @@ def _boot(y, p, n_boot=N_BOOT, thr=0.8):
     hi = lambda v: np.nanpercentile(v, 97.5)
     return lo(acc_b), hi(acc_b), lo(auc_b), hi(auc_b), lo(f1_b), hi(f1_b)
 
-def _pt(y, p, thr=0.8):
-    return (accuracy_score(y, p >= thr),
-            roc_auc_score(y, p),
-            f1_score(y, p >= thr))
+def post_ci(y, draws, thr=0.5):
+    n_draws = draws.shape[1]
+    acc_d = np.full(n_draws, np.nan)
+    auc_d = np.full(n_draws, np.nan)
+    f1_d  = np.full(n_draws, np.nan)
+    for d in range(n_draws):
+        pd_ = draws[:, d]
+        if np.any(~np.isfinite(pd_)) or pd_.max() - pd_.min() < 1e-9:
+            continue
+        acc_d[d] = accuracy_score(y, pd_ >= thr)
+        auc_d[d] = roc_auc_score(y, pd_)
+        f1_d[d]  = f1_score(y, pd_ >= thr)
+    lo = lambda v: np.nanpercentile(v, 2.5)
+    hi = lambda v: np.nanpercentile(v, 97.5)
+    return lo(acc_d), hi(acc_d), lo(auc_d), hi(auc_d), lo(f1_d), hi(f1_d)
 
-# ---- Snaps a reportar ----
-# 10, 50, 100, 200, 300, 450, 600 ms
-SNAPS_REP = [0, 4, 9, 19, 29, 44, 59]
 
-rows = []
-for s in SNAPS_REP:
-    t_ms = (s + 1) * 10
+def metrics_ci(y, p, B=500, thr=0.5, seed=0):
+    rng  = np.random.default_rng(seed)
+    rows = []
+    for _ in range(B):
+        i  = rng.integers(0, len(y), len(y))   # un solo índice por iteración
+        yb = y[i];  pb = p[i]
+        if yb.sum() == 0 or yb.sum() == len(yb):
+            continue
+        rows.append([accuracy_score(yb, pb >= thr),
+                     roc_auc_score(yb, pb),
+                     f1_score(yb, pb >= thr)])
+    bs = np.array(rows) if rows else np.full((1, 3), np.nan)
+    pt = [accuracy_score(y, p >= thr), roc_auc_score(y, p), f1_score(y, p >= thr)]
+    return pt, np.nanpercentile(bs, 2.5, 0), np.nanpercentile(bs, 97.5, 0)
 
-    # A'  frecuentista — punto + bootstrap CI
-    acc, auc, f1 = _pt(y_dev, P_Ap[s])
-    al, ah, ul, uh, fl, fh = _boot(y_dev, P_Ap[s])
-    rows.append({"t (ms)": t_ms, "Modelo": "A′  Freq.",
-                 "ACC": f"{acc:.3f} [{al:.3f}, {ah:.3f}]",
-                 "AUC": f"{auc:.3f} [{ul:.3f}, {uh:.3f}]",
-                 "F1":  f"{f1:.3f} [{fl:.3f}, {fh:.3f}]"})
 
-    # A   bayesiano raw — punto
-    acc, auc, f1 = _pt(y_dev, P_A[s])
-    rows.append({"t (ms)": t_ms, "Modelo": "A   Bayes",
-                 "ACC": f"{acc:.3f}", "AUC": f"{auc:.3f}", "F1": f"{f1:.3f}"})
+# Function for create data-frame
+def make_rows(models, y, snaps_rep, N_SNAPS, thr=THR, n_boot=N_BOOT, seed=0):
+    rng  = np.random.default_rng(seed)
+    rows = []
+    for s in snaps_rep:
+        t_ms      = (s + 1) * 10
+        earliness = (s + 1) / N_SNAPS
+        for nombre, P in models:
+            p_arr = P[s]
+            ok    = np.isfinite(p_arr)
+            if ok.sum() == 0 or len(np.unique(y[ok])) < 2:
+                continue
+            y_ok = y[ok];  p_ok = p_arr[ok]
+            acc, auc, f1 = get_metrics(y_ok, p_ok, thr)
+            hm  = 2 * acc * (1 - earliness) / (acc + (1 - earliness) + 1e-15)
+            al, ah, ul, uh, fl, fh = boot_ci(y_ok, p_ok, n_boot, thr, rng)
+            rows.append({"t (ms)": t_ms, "Model": nombre,
+                         "ACC": fmt(acc, al, ah),
+                         "AUC": fmt(auc, ul, uh),
+                         "F1" : fmt(f1,  fl, fh),
+                         "HM" : f"{hm:.3f}"})
+    return rows
 
-    # B'  bayesiano IIR — punto
-    acc, auc, f1 = _pt(y_dev, P_Bp[s])
-    rows.append({"t (ms)": t_ms, "Modelo": "B′  Bayes+IIR",
-                 "ACC": f"{acc:.3f}", "AUC": f"{auc:.3f}", "F1": f"{f1:.3f}"})
 
-df = pd.DataFrame(rows)
-print(df.to_string(index=False))
 
-#
 #%%
-# ==== Chunk T5: Inferencia + Visualización ====
+# ==== Metrics DataFrame ====
+# Load data
+dev  = np.load("probs_dev.npz")
+hold = np.load("probs_hold.npz")
+
+y_all    = dev["y"].astype(int)
+idx_dev  = dev["idx_dev"]
+idx_hold = hold["idx_hold"]
+y_dev    = y_all[idx_dev]
+y_hold   = hold["y"].astype(int)
+
+# Verificación rápida antes de las tablas
+print(f"Dev  — eventos: {len(y_dev)}  Al:{(y_dev==1).sum()}  CFRP:{(y_dev==0).sum()}")
+print(f"Hold — eventos: {len(y_hold)}  Al:{(y_hold==1).sum()}  CFRP:{(y_hold==0).sum()}")
+
+# Models
+models_dev = [
+    ("Freq  LR Raw", dev["P_Fr"][:, idx_dev]),
+    ("Bayes LR Raw", dev["P_A"] [:, idx_dev]),
+    ("Bayes LR IIR", dev["P_Bp"][:, idx_dev]),
+    ("MiniRocket",   dev["P_MR"][:, idx_dev]),
+]
+
+models_hold = [
+    ("Freq  LR Raw", hold["P_Fr"]),
+    ("Bayes LR Raw", hold["P_A"]),
+    ("Bayes LR IIR", hold["P_Bp"]),
+    ("MiniRocket",   hold["P_MR"]),
+]
+
+dev_rows  = make_rows(models_dev,  y_dev,  SNAPS_REP, N_SNAPS)
+hold_rows = make_rows(models_hold, y_hold, SNAPS_REP, N_SNAPS)
+
+print("\n═══ Métricas LOTO — dev set (Tools 2,3,4) ═══")
+print(pd.DataFrame(dev_rows).to_string(index=False))
+
+print("\n═══ Métricas Holdout — Tool 5 ═══")
+print(pd.DataFrame(hold_rows).to_string(index=False))
+
+#%%
+# ==== Plot Results ====
+ev    = np.load("events.npz")
+pr    = np.load("probs_dev.npz")
+
+y_dev = pr["y_dev"].astype(int)
+idx   = pr["idx_dev"]
+PROBS = {
+    "Freq LR Raw" : pr["P_Fr"],
+    "Bayes LR Raw": pr["P_A"],
+    "Bayes LR IIR": pr["P_Bp"],
+    "MiniRocket"  : pr["P_MR"],
+}
+T = np.arange(1, pr["P_Fr"].shape[0] + 1) * SNAP_SAMP / 10_000 * 1000  # [10…300] ms
+
+
+R = {}
+for name, P in PROBS.items():
+    snaps = []
+    for s in range(len(T)):
+        p_s = P[s, idx]
+        ok  = np.isfinite(p_s)
+        if ok.sum() == 0 or len(np.unique(y_dev[ok])) < 2:
+            snaps.append(([np.nan]*3, [np.nan]*3, [np.nan]*3))
+        else:
+            snaps.append(metrics_ci(y_dev[ok], p_s[ok]))
+    R[name] = snaps
+
+
+C = {
+    "Freq LR Raw" : "#2a78d6",
+    "Bayes LR Raw": "#eb6834",
+    "Bayes LR IIR": "#1baf7a",
+    "MiniRocket"  : "#eda100",
+}
+
+ev_idx = np.where((ev["tool"] == 2) & (ev["hole"] == 0))[0]
+fz     = ev["raw"][ev_idx[0]] if len(ev_idx) > 0 else np.zeros(len(T) * SNAP_SAMP)
+tfz    = np.arange(len(fz)) / 10_000 * 1000    # 0 … 299.9 ms  ← corregido
+
+fig, axes = plt.subplots(3, 1, figsize=(9, 7), sharex=True)
+for ax, (ki, yt, yl) in zip(axes, [(0,"ACC",(0.1,.92)),
+                                    (1,"AUC",(0.1,.95)),
+                                    (2,"F1", (0.0,.92))]):
+    fzn = yl[0] + (fz - fz.min()) / (fz.max() - fz.min() + 1e-12) * (yl[1] - yl[0])
+    ax.fill_between(tfz, yl[0], fzn, color="#999", alpha=0.12, lw=0)
+    ax.plot(tfz, fzn, color="#888", lw=0.7, alpha=0.3)
+
+    for name, rv in R.items():
+        pt = np.array([r[0][ki] for r in rv])
+        lo = np.array([r[1][ki] for r in rv])
+        hi = np.array([r[2][ki] for r in rv])
+        ax.fill_between(T, lo, hi, color=C[name], alpha=0.20, lw=0)
+        ax.plot(T, pt, color=C[name], lw=2, label=name)
+
+    ax.axvline(90,  color="#444", lw=0.9, ls="--", alpha=0.5)
+    ax.axvline(200, color="#b00", lw=0.9, ls="--", alpha=0.5)
+    ax.axhline(0.5, color="#ccc", lw=0.6, ls=":")
+    ax.set(ylim=yl, ylabel=yt)
+    ax.spines[["top", "right"]].set_visible(False)
+
+axes[0].legend(loc="lower right", ncol=2, fontsize=8, frameon=False)
+axes[-1].set_xlabel("t* + t (ms)")
+axes[-1].set_xticks(T[::2])
+fig.suptitle("ETSC · Dev LOTO T2–T4", fontweight="bold")
+fig.tight_layout()
+# fig.savefig("ETSC_figure.pdf", dpi=300, bbox_inches="tight")
+plt.show()
