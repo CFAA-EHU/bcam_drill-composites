@@ -134,19 +134,21 @@ print(f"Hold — eventos: {len(y_hold)}  Al:{(y_hold==1).sum()}  CFRP:{(y_hold==
 
 # Models
 models_dev = [
-    ("Freq  LR Raw", dev["P_Fr"][:, idx_dev]),
-    ("Bayes LR Raw", dev["P_A"] [:, idx_dev]),
-    ("Bayes LR IIR", dev["P_Bp"][:, idx_dev]),
-    ("MiniRocket",   dev["P_MR"][:, idx_dev]),
-    ("TEASER",      dev["P_TE"][:, idx_dev])
+    ("Freq  LR Raw",  dev["P_Fr"][:, idx_dev]),
+    ("Bayes LR Raw",  dev["P_A"] [:, idx_dev]),
+    ("Bayes LR IIR",  dev["P_Bp"][:, idx_dev]),
+    ("MiniRocket",    dev["P_MR"][:, idx_dev]),
+    ("TEASER Raw",    dev["P_TE"][:, idx_dev]),     
+    ("TEASER IIR",    dev["P_TE_IIR"][:, idx_dev]), 
 ]
 
 models_hold = [
-    ("Freq  LR Raw", hold["P_Fr"]),
-    ("Bayes LR Raw", hold["P_A"]),
-    ("Bayes LR IIR", hold["P_Bp"]),
-    ("MiniRocket",   hold["P_MR"]),
-    ("TEASER",      hold["P_TE"])
+    ("Freq  LR Raw",  hold["P_Fr"]),
+    ("Bayes LR Raw",  hold["P_A"]),
+    ("Bayes LR IIR",  hold["P_Bp"]),
+    ("MiniRocket",    hold["P_MR"]),
+    ("TEASER Raw",    hold["P_TE"]),                 
+    ("TEASER IIR",    hold["P_TE_IIR"]),             
 ]
 
 dev_rows  = make_rows(models_dev,  y_dev,  SNAPS_REP, N_SNAPS)
@@ -158,10 +160,63 @@ print(pd.DataFrame(dev_rows).to_string(index=False))
 print("\n═══ Métricas Holdout — Tool 5 ═══")
 print(pd.DataFrame(hold_rows).to_string(index=False))
 
+#%%# ── Máscaras de segundo contacto dentro de cada conjunto ──────────────────
+entry_mat = {2: 0, 3: 1, 4: 1, 5: 0}   # 0=CFRP, 1=Al
+ev    = np.load("events.npz")
+n_all   = len(ev["y"])
+y = ev["y"].astype(np.int8)
+tool_id = ev["tool"].astype(np.int8)
+
+contact_order = np.zeros(n_all, dtype=np.int8)   # 1=primer, 2=segundo
+
+
+for g in TOOLS:
+    idx_g = np.where(tool_id == g)[0]
+    contact_order[idx_g[0::2]] = 1   # primeros contactos de la herramienta g
+    contact_order[idx_g[1::2]] = 2   # segundos contactos
+
+# Verificación: ¿los labels coinciden con la estructura esperada?
+for g in TOOLS:
+    idx_1 = np.where((tool_id == g) & (contact_order == 1))[0]
+    idx_2 = np.where((tool_id == g) & (contact_order == 2))[0]
+    print(f"Tool {g}  primer={np.unique(y[idx_1])}  segundo={np.unique(y[idx_2])}")
+
+mask_2nd_dev  = contact_order[idx_dev]  == 2   # bool, len = n_dev
+mask_2nd_hold = contact_order[idx_hold] == 2   # bool, len = n_hold
+
+y_2nd_dev  = y_dev[mask_2nd_dev]
+y_2nd_hold = y_hold[mask_2nd_hold]
+
+print(f"Dev  2nd — Al:{(y_2nd_dev==1).sum()}  CFRP:{(y_2nd_dev==0).sum()}")
+print(f"Hold 2nd — Al:{(y_2nd_hold==1).sum()}  CFRP:{(y_2nd_hold==0).sum()}")
+
+# ── Modelos filtrados al segundo contacto ─────────────────────────────────
+# models_dev ya tiene shape (N_SNAPS, n_dev) — filtramos columnas
+models_2nd_dev = [
+    (nombre, P[:, mask_2nd_dev]) for nombre, P in models_dev
+]
+models_2nd_hold = [
+    (nombre, P[:, mask_2nd_hold]) for nombre, P in models_hold
+]
+
+# ── Métricas solo primeros 10 snaps ───────────────────────────────────────
+SNAPS_10 = np.arange(0, 10)
+
+rows_2nd_dev  = make_rows(models_2nd_dev,  y_2nd_dev,  SNAPS_10, N_SNAPS)
+rows_2nd_hold = make_rows(models_2nd_hold, y_2nd_hold, SNAPS_10, N_SNAPS)
+
+print("\n═══ Dev — 2º contacto (t ≤ 100 ms) ═══")
+print(pd.DataFrame(rows_2nd_dev).to_string(index=False))
+
+print("\n═══ Hold — 2º contacto (t ≤ 100 ms) ═══")
+print(pd.DataFrame(rows_2nd_hold).to_string(index=False))
+
+
 #%%
 # ==== Plot Results ====
 ev    = np.load("events.npz")
 pr    = np.load("probs_dev.npz")
+y = ev['y'].astype(int)
 
 y_dev = pr["y_dev"].astype(int)
 idx   = pr["idx_dev"]
@@ -226,3 +281,63 @@ fig.suptitle("ETSC · Dev LOTO T2–T4", fontweight="bold")
 fig.tight_layout()
 # fig.savefig("ETSC_figure.pdf", dpi=300, bbox_inches="tight")
 plt.show()
+# %%
+def make_rows_2nd_per_tool(models_dev, models_hold,
+                            y_dev, y_hold,
+                            tool_id, idx_dev, idx_hold,
+                            contact_order, snaps_rep, thr=THR):
+    rows = []
+
+    # ── Dev: Tools 2, 3, 4 ──────────────────────────────────────────────
+    for g in TOOLS_DEV:
+        mask = (tool_id[idx_dev] == g) & (contact_order[idx_dev] == 2)
+        y_g  = y_dev[mask]
+        if len(y_g) == 0:
+            continue
+        mat = "Al" if y_g[0] == 1 else "CFRP"
+
+        for s in snaps_rep:
+            t_ms = (s + 1) * 10
+            for nombre, P in models_dev:
+                p_g = P[s][mask]
+                ok  = np.isfinite(p_g) & (p_g >= 0)
+                if ok.sum() == 0:
+                    continue
+                p_ok = p_g[ok]
+                rec  = (p_ok >= thr).mean() if y_g[0] == 1 else (p_ok < thr).mean()
+                rows.append({"Set": "Dev", "Tool": g, "2nd_mat": mat,
+                             "t (ms)": t_ms, "Model": nombre,
+                             "n": int(ok.sum()),
+                             "Recall": f"{rec:.3f}",
+                             "p_mean": f"{p_ok.mean():.3f}"})
+
+    # ── Holdout: Tool 5 ─────────────────────────────────────────────────
+    mask_h = contact_order[idx_hold] == 2
+    y_h2   = y_hold[mask_h]
+    if len(y_h2) > 0:
+        mat = "Al" if y_h2[0] == 1 else "CFRP"
+        for s in snaps_rep:
+            t_ms = (s + 1) * 10
+            for nombre, P in models_hold:
+                p_g = P[s][mask_h]
+                ok  = np.isfinite(p_g) & (p_g >= 0)
+                if ok.sum() == 0:
+                    continue
+                p_ok = p_g[ok]
+                rec  = (p_ok >= thr).mean() if y_h2[0] == 1 else (p_ok < thr).mean()
+                rows.append({"Set": "Hold", "Tool": 5, "2nd_mat": mat,
+                             "t (ms)": t_ms, "Model": nombre,
+                             "n": int(ok.sum()),
+                             "Recall": f"{rec:.3f}",
+                             "p_mean": f"{p_ok.mean():.3f}"})
+
+    return rows
+
+SNAPS_10 = np.arange(0, 10)
+df_2nd = pd.DataFrame(
+    make_rows_2nd_per_tool(models_dev, models_hold,
+                           y_dev, y_hold,
+                           tool_id, idx_dev, idx_hold,
+                           contact_order, SNAPS_10)
+)
+print(df_2nd.to_string(index=False))

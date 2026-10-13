@@ -22,11 +22,12 @@ WIN_SAMP  = N_SNAPS * SNAP_SAMP          # 2000 muestras = 200 ms
 MAX_DELAY = 65
 CH_MR     = [0, 1, 2, 3, 4, 5]
 CLASS_PTS = [(s + 1) * SNAP_SAMP for s in range(N_SNAPS)]   # [100,200,...,2000]
+N_ESTIMATOR = 100
 
 #%%
 
 # === Functions ====
-def teaser_fold(X_tr_full, X_te_full, y_tr,
+def teaser_fold(X_tr_full, X_te_full, y_tr, n_estimator=N_ESTIMATOR,
                 n_snaps=N_SNAPS, snap_samp=SNAP_SAMP, class_pts=CLASS_PTS):
 
     ok_tr = np.isfinite(X_tr_full).all(axis=(1, 2))
@@ -39,7 +40,7 @@ def teaser_fold(X_tr_full, X_te_full, y_tr,
 
     clf = TEASER(
         classification_points=class_pts,
-        estimator=TimeSeriesForestClassifier(n_estimators=10),
+        estimator=TimeSeriesForestClassifier(n_estimators=n_estimator),
     )
     try:
         clf.fit(X_tr_full[ok_tr], y_tr[ok_tr])
@@ -152,7 +153,7 @@ for g in TOOLS_DEV:
     tr, te = loto[g]["tr"], loto[g]["te"]
     print(f"\n  fold tool {g}  tr={len(tr)}  te={len(te)}")
 
-    P_te = teaser_fold(raw_ev[tr], raw_ev[te], y[tr])
+    P_te = teaser_fold(raw_ev[tr], raw_ev[te], y[tr], n_estimator=N_ESTIMATOR)
     P_TE[:, te] = P_te
 
     ok = np.isfinite(P_TE[0, te]).sum()
@@ -175,7 +176,7 @@ t0_h = time.time()
 
 P_TE_h = np.full((N_SNAPS, n_hold), np.nan, dtype=np.float32)
 
-P_hold = teaser_fold(raw_ev[idx_dev], raw_ev[idx_hold], y_dev)
+P_hold = teaser_fold(raw_ev[idx_dev], raw_ev[idx_hold], y_dev, n_estimator=N_ESTIMATOR)
 P_TE_h = P_hold   # shape ya es (N_SNAPS, n_hold)
 
 hold = np.load("probs_hold.npz")
@@ -184,3 +185,69 @@ np.savez("probs_hold.npz",
          P_MR=hold["P_MR"], P_TE=P_TE_h,
          y=hold["y"], idx_hold=hold["idx_hold"])
 print(f"probs_hold.npz actualizado con P_TE  ({time.time()-t0_h:.1f}s)")
+
+
+#%%
+
+# === Load pre-built events ====
+ev = np.load("events.npz")
+
+y       = ev["y"].astype(np.int8)
+tool_id = ev["tool"].astype(np.int8)
+iir_ev  = ev["iir"].astype(np.float32)   # (n_all, 6, 2000)
+
+n_all = len(y)
+print(f"Eventos: {n_all}  Al:{(y==1).sum()}  CFRP:{(y==0).sum()}")
+print(f"iir_ev : {iir_ev.shape}  "
+      f"válidos: {np.isfinite(iir_ev[:, 0, 0]).sum()}/{n_all}")
+
+# === Índices LOTO ====
+idx_dev  = np.where(tool_id != TOOL_HOLD)[0]
+idx_hold = np.where(tool_id == TOOL_HOLD)[0]
+y_dev    = y[idx_dev]
+y_hold   = y[idx_hold]
+n_hold   = len(idx_hold)
+
+loto = {g: {"tr": np.where((tool_id != g) & (tool_id != TOOL_HOLD))[0],
+             "te": np.where(tool_id == g)[0]}
+        for g in TOOLS_DEV}
+
+#%%
+# === TEASER LOTO ====
+N_ESTIMATOR = 25
+
+print("\n── TEASER-IIR LOTO ──")
+t0 = time.time()
+
+P_TE = np.full((N_SNAPS, n_all), np.nan, dtype=np.float32)
+
+for g in TOOLS_DEV:
+    tr, te = loto[g]["tr"], loto[g]["te"]
+    print(f"\n  fold tool {g}  tr={len(tr)}  te={len(te)}")
+
+    P_te = teaser_fold(iir_ev[tr], iir_ev[te], y[tr], n_estimator=N_ESTIMATOR)
+    P_TE[:, te] = P_te
+
+    ok = np.isfinite(P_TE[0, te]).sum()
+    print(f"  → done  válidos snap=1: {ok}/{len(te)}  "
+          f"({time.time()-t0:.1f}s acum)")
+
+print(f"\nLOTO completo  ({time.time()-t0:.1f}s)")
+
+#%%
+# === TEASER Holdout Tool 5 ====
+print("\n── TEASER-IIR Holdout Tool 5 ──")
+t0_h = time.time()
+
+P_TE_h = teaser_fold(iir_ev[idx_dev], iir_ev[idx_hold], y_dev, n_estimator=N_ESTIMATOR)
+
+print(f"Holdout completo  ({time.time()-t0_h:.1f}s)")
+
+#%%
+# === Guardar resultados ====
+np.savez("teaser_output_IIR.npz",
+         P_TE_IRR   = P_TE,
+         P_TE_IRR_h = P_TE_h,
+         N_SNAPS = N_SNAPS)
+print("teaser_output_IIR.npz guardado")
+
