@@ -188,7 +188,6 @@ print(f"probs_hold.npz actualizado con P_TE  ({time.time()-t0_h:.1f}s)")
 
 
 #%%
-
 # === Load pre-built events ====
 ev = np.load("events.npz")
 

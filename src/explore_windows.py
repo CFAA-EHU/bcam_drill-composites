@@ -14,7 +14,7 @@ tool   = 5
 hole   = 110         # agujero para plot de threshold
 holes      = [0, 40, 80, 100, 140, 151]
 
-threshold = 1.     # escala derivada para visualización
+threshold = 1e5     # escala derivada para visualización
 
 windows_ms = [
     (0,   25),
@@ -74,63 +74,6 @@ plt.tight_layout()
 plt.show()
 
 # %%
-# ==== Plot 2: Windows across holes ====
-n_holes = len(holes)
-
-fig, axs = plt.subplots(n_holes, 1, figsize=(13, 3 * n_holes), sharex=False)
-
-if n_holes == 1:
-    axs = [axs]
-
-for ax, hole in zip(axs, holes):
-
-    signal  = features[hole, 0, :]
-    time    = np.arange(len(signal)) * dt * 1000
-    deriv   = (np.diff(signal))**2 / dt
-    t_deriv = time[:-1]
-
-    crossings = np.flatnonzero(deriv > threshold)
-
-    if crossings.size == 0:
-        ax.set_ylabel(f"Hole {hole}\n(no cut)")
-        ax.grid(alpha=0.2)
-        continue
-
-    cut = t_deriv[crossings[0]]
-
-    ax2 = ax.twinx()
-    ax.plot(time, signal, color="b", lw=0.8)
-    ax2.plot(t_deriv, deriv, color="r", alpha=0.5, lw=0.8)
-
-    ax.axvline(cut, color="k", ls="--", lw=1.5, label="Cut")
-
-    for i, (start, end) in enumerate(windows_ms):
-        x0, x1 = cut + start, cut + end
-        ax.axvspan(x0, x1, color=colors[i], alpha=0.15)
-        ax.axvline(x0, color=colors[i], ls=":", lw=1)
-        ax.axvline(x1, color=colors[i], ls=":", lw=1)
-
-    ax.set_xlim(cut - 50, cut + windows_ms[-1][1] + 20)
-    ax.set_ylabel(f"Hole {hole}", color="b")
-    ax2.set_ylabel(r"$(dX/dt)^2$", color="r", fontsize=8)
-    ax2.tick_params(axis="y", labelsize=7)
-    ax.grid(alpha=0.2)
-
-axs[-1].set_xlabel("Time [ms]")
-
-# Legend de ventanas (una sola vez)
-handles = [
-    plt.Rectangle((0, 0), 1, 1, color=colors[i], alpha=0.4,
-                  label=f"W{i}: {s}–{e} ms")
-    for i, (s, e) in enumerate(windows_ms)
-]
-axs[0].legend(handles=handles, loc="upper left", fontsize=8)
-
-fig.suptitle(f"Tool {tool} — Window assignment", y=1.01)
-plt.tight_layout()
-plt.show()
-
-
 #%%
 import json
 import numpy as np
@@ -185,11 +128,13 @@ t_max  = t_star2 + SNAP_MS * N_SNAPS + 30
 mask   = (time_ms >= t_min) & (time_ms <= t_max)
 
 for s in range(N_SNAPS):
-    if s % 2 == 1:
-        ax_main.axvspan(t_star1 + s * SNAP_MS, t_star1 + (s + 1) * SNAP_MS,
-                        color=C_B1, alpha=0.15, linewidth=0, zorder=1)
-        ax_main.axvspan(t_star2 + s * SNAP_MS, t_star2 + (s + 1) * SNAP_MS,
-                        color=C_B2, alpha=0.15, linewidth=0, zorder=1)
+    alpha_band = 0.20 if s % 2 == 1 else 0.08
+    ax_main.axvspan(t_star1 + s * SNAP_MS, t_star1 + (s + 1) * SNAP_MS,
+                    color=C_B1, alpha=alpha_band, linewidth=0, zorder=1)
+    ax_main.axvspan(t_star2 + s * SNAP_MS, t_star2 + (s + 1) * SNAP_MS,
+                    color=C_B2, alpha=alpha_band, linewidth=0, zorder=1)
+    ax_main.axvline(t_star1 + (s + 1) * SNAP_MS, color=C_B1, lw=0.4, alpha=0.3, zorder=2)
+    ax_main.axvline(t_star2 + (s + 1) * SNAP_MS, color=C_B2, lw=0.4, alpha=0.3, zorder=2)
 
 ax_main.plot(time_ms[mask], signal[mask], color=C_SIG, lw=0.8, zorder=3)
 ax_main.axvline(t_star1, color="#111111", lw=1.0, ls="--", zorder=4)
@@ -224,7 +169,7 @@ for s in range(N_SNAPS):
 ax_zoom.plot(t_event, sig_ev, color=C_SIG, lw=0.9, zorder=3)
 ax_zoom.axvline(0, color="#111111", lw=1.0, ls="--", zorder=4)
 
-ax_zoom.set_xlim(0, 40)
+ax_zoom.set_xlim(0, 50)
 ax_zoom.spines["top"].set_visible(False)
 ax_zoom.spines["right"].set_visible(False)
 ax_zoom.tick_params(labelsize=8)
