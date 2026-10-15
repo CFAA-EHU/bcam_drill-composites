@@ -82,6 +82,79 @@ def make_rows(models, y, snaps_rep, N_SNAPS, thr=THR, n_boot=N_BOOT, seed=0):
                          "HM" : f"{hm:.3f}"})
     return rows
 
+def make_rows_conf(models, y, snaps_rep, thresholds=THRESHOLDS,
+                   n_boot=N_BOOT, seed=0):
+    """
+    models : list of (nombre, P, P_lo, P_hi)
+        P     : (N_SNAPS, n_events)  — media / estimación puntual
+        P_lo  : (N_SNAPS, n_events) o None — límite inferior CI
+        P_hi  : (N_SNAPS, n_events) o None — límite superior CI
+
+    Regla de clasificación:
+        Con intervalo → Al si P_lo >= thr, CFRP si P_hi <= 1-thr
+        Sin intervalo → Al si P    >= thr, CFRP si P    <= 1-thr
+    Accuracy siempre usa P (media).
+    """
+    rng  = np.random.default_rng(seed)
+    rows = []
+
+    for thr in thresholds:
+        lo_thr = 1 - thr
+
+        for s in snaps_rep:
+            t_ms      = (s + 1) * 10
+            earliness = (s + 1) / N_SNAPS
+
+            for nombre, P, P_lo, P_hi in models:
+                p_mean = P[s]
+                valid  = np.isfinite(p_mean) & (p_mean >= 0)
+
+                if P_lo is not None and P_hi is not None:
+                    # Criterio intervalo: el CI entero debe cruzar el umbral
+                    classified = valid & (
+                        (P_lo[s] >= thr)      |   # lower bound ≥ τ → Al
+                        (P_hi[s] <= lo_thr)       # upper bound ≤ 1-τ → CFRP
+                    )
+                else:
+                    # Criterio puntual
+                    classified = valid & ((p_mean >= thr) | (p_mean <= lo_thr))
+
+                n_valid = valid.sum()
+                n_cls   = classified.sum()
+                if n_valid == 0 or n_cls == 0:
+                    continue
+
+                coverage = n_cls / n_valid
+                y_c      = y[classified]
+                p_c      = p_mean[classified]   # ← media, no lo
+                y_pred   = (p_c >= 0.5).astype(int)
+                acc      = (y_pred == y_c).mean()
+                hm       = 2 * acc * (1 - earliness) / (acc + (1 - earliness) + 1e-15)
+
+                auc = roc_auc_score(y_c, p_c) if len(np.unique(y_c)) >= 2 else np.nan
+
+                acc_boots = []
+                for _ in range(n_boot):
+                    idx_b = rng.integers(0, n_cls, size=n_cls)
+                    y_b, p_b = y_c[idx_b], p_c[idx_b]
+                    acc_boots.append(((p_b >= 0.5).astype(int) == y_b).mean())
+                acc_lo, acc_hi = np.nanpercentile(acc_boots, [2.5, 97.5])
+
+                rows.append({
+                    "Threshold" : thr,
+                    "t (ms)"    : t_ms,
+                    "Model"     : nombre,
+                    "n_valid"   : int(n_valid),
+                    "n_cls"     : int(n_cls),
+                    "Coverage"  : round(coverage, 3),
+                    "Accuracy"  : round(acc,      3),
+                    "Acc_lo"    : round(acc_lo,   3),
+                    "Acc_hi"    : round(acc_hi,   3),
+                    "AUC"       : round(auc, 3) if not np.isnan(auc) else np.nan,
+                    "HM"        : round(hm,       3),
+                })
+
+    return pd.DataFrame(rows)
 
 
 #%%
@@ -187,72 +260,10 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 # === Metrics with different confidence thresholds ===
-THRESHOLDS = [0.50, 0.65, 0.75, 0.85, 0.90, 0.95, 0.99]   # 0.50 = baseline
+THRESHOLDS = [0.50, 0.85, 0.90, 0.95, 0.99]   # 0.50 = baseline
 N_SNAPS    = 20
 N_BOOT     = 500
 
-# Functions
-def make_rows_conf(models, y, snaps_rep, thresholds=THRESHOLDS,
-                   n_boot=N_BOOT, seed=0):
-    rng  = np.random.default_rng(seed)
-    rows = []
-
-    for thr in thresholds:
-        lo = 1 - thr          # umbral inferior para CFRP
-
-        for s in snaps_rep:
-            t_ms      = (s + 1) * 10
-            earliness = (s + 1) / N_SNAPS
-
-            for nombre, P in models:
-                p_arr = P[s]
-
-                # Remove non plausible values
-                valid = np.isfinite(p_arr) & (p_arr >= 0)
-                classified = valid & ((p_arr >= thr) | (p_arr <= lo))
-
-                n_valid = valid.sum()
-                n_cls   = classified.sum()
-                if n_valid == 0 or n_cls == 0:
-                    continue
-
-                coverage = n_cls / n_valid
-                y_c      = y[classified]
-                p_c      = p_arr[classified]
-                y_pred   = (p_c >= 0.5).astype(int)
-                acc      = (y_pred == y_c).mean()
-                hm       = 2 * acc * (1 - earliness) / (acc + (1 - earliness) + 1e-15)
-
-                # AUC solo si hay ambas clases
-                if len(np.unique(y_c)) >= 2:
-                    auc = roc_auc_score(y_c, p_c)
-                else:
-                    auc = np.nan
-
-                # Bootstrap CI para accuracy
-                acc_boots = []
-                for _ in range(n_boot):
-                    idx_b   = rng.integers(0, n_cls, size=n_cls)
-                    y_b     = y_c[idx_b]
-                    p_b     = p_c[idx_b]
-                    acc_boots.append(((p_b >= 0.5).astype(int) == y_b).mean())
-                acc_lo, acc_hi = np.nanpercentile(acc_boots, [2.5, 97.5])
-
-                rows.append({
-                    "Threshold" : thr,
-                    "t (ms)"    : t_ms,
-                    "Model"     : nombre,
-                    "n_valid"   : int(n_valid),
-                    "n_cls"     : int(n_cls),
-                    "Coverage"  : round(coverage, 3),
-                    "Accuracy"  : round(acc,      3),
-                    "Acc_lo"    : round(acc_lo,   3),
-                    "Acc_hi"    : round(acc_hi,   3),
-                    "AUC"       : round(auc,      3) if not np.isnan(auc) else np.nan,
-                    "HM"        : round(hm,       3),
-                })
-
-    return pd.DataFrame(rows)
 
 # ── cargar probabilidades (ajusta según tu script) ────────────────────
 pr_dev  = np.load("probs_dev.npz")
@@ -263,25 +274,36 @@ idx_dev  = pr_dev["idx_dev"]
 y_dev    = pr_dev["y"][idx_dev].astype(int)
 y_hold   = pr_hold["y"].astype(int)
 
+# Tuplas: (nombre, P_mean, P_lo, P_hi)   ← None = sin intervalo
+
 models_dev = [
-    ("Freq LR Raw",  pr_dev["P_Fr"][:, idx_dev]),
-    ("Bayes LR Raw", pr_dev["P_A_lo"] [:, idx_dev]),
-    ("Bayes LR IIR", pr_dev["P_Bp_lo"][:, idx_dev]),
-    ("MiniRocket Raw",   pr_dev["P_MR_raw"][:, idx_dev]),
-    ("MiniRocket IIR",   pr_dev["P_MR"][:, idx_dev]),
-    ("TEASER Raw",   pr_dev["P_TE"][:, idx_dev]),
-    ("TEASER IIR",   pr_dev["P_TE_IIR"][:, idx_dev]),
+    ("Freq LR Raw",    pr_dev["P_Fr"][:, idx_dev],
+                       pr_dev["P_Fr_lo"][:, idx_dev], pr_dev["P_Fr_hi"][:, idx_dev]),
+    ("Freq LR IIR",    pr_dev["P_Fi"][:, idx_dev],
+                       pr_dev["P_Fi_lo"][:, idx_dev], pr_dev["P_Fi_hi"][:, idx_dev]),
+    ("Bayes LR Raw",   pr_dev["P_A"][:, idx_dev],
+                       pr_dev["P_A_lo"][:, idx_dev],  pr_dev["P_A_hi"][:, idx_dev]),
+    ("Bayes LR IIR",   pr_dev["P_Bp"][:, idx_dev],
+                       pr_dev["P_Bp_lo"][:, idx_dev], pr_dev["P_Bp_hi"][:, idx_dev]),
+    ("MiniRocket Raw", pr_dev["P_MR_raw"][:, idx_dev], None, None),
+    ("MiniRocket IIR", pr_dev["P_MR"][:, idx_dev],    None, None),
+    ("TEASER Raw",     pr_dev["P_TE"][:, idx_dev],    None, None),
+    ("TEASER IIR",     pr_dev["P_TE_IIR"][:, idx_dev], None, None),
 ]
 
-# hold ya tiene solo los 304 eventos de Tool 5 — sin recorte
 models_hold = [
-    ("Freq LR Raw",  pr_hold["P_Fr"]),
-    ("Bayes LR Raw", pr_hold["P_A"]),
-    ("Bayes LR IIR", pr_hold["P_Bp_lo"]),
-    ("MiniRocket Raw", pr_hold["P_MR_raw"]),
-    ("MiniRocket IIR", pr_hold["P_MR"]),
-    ("TEASER Raw",   pr_hold["P_TE"]),
-    ("TEASER IIR",   pr_hold["P_TE_IIR"]),
+    ("Freq LR Raw",    pr_hold["P_Fr"],
+                       pr_hold["P_Fr_lo"], pr_hold["P_Fr_hi"]),
+    ("Freq LR IIR",    pr_hold["P_Fi"],
+                       pr_hold["P_Fi_lo"], pr_hold["P_Fi_hi"]),
+    ("Bayes LR Raw",   pr_hold["P_A"],
+                       pr_hold["P_A_lo"],  pr_hold["P_A_hi"]),
+    ("Bayes LR IIR",   pr_hold["P_Bp"],
+                       pr_hold["P_Bp_lo"], pr_hold["P_Bp_hi"]),
+    ("MiniRocket Raw", pr_hold["P_MR_raw"], None, None),
+    ("MiniRocket IIR", pr_hold["P_MR"],    None, None),
+    ("TEASER Raw",     pr_hold["P_TE"],    None, None),
+    ("TEASER IIR",     pr_hold["P_TE_IIR"], None, None),
 ]
 
 snaps_rep = list(range(10))   

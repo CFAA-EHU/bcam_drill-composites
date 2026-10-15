@@ -10,6 +10,7 @@ import matplotlib.pyplot as plt
 
 import cmdstanpy
 from sklearn.linear_model      import RidgeClassifier, RidgeClassifierCV
+from sklearn.linear_model import LogisticRegressionCV, LogisticRegression
 from sklearn.metrics           import accuracy_score, roc_auc_score, f1_score
 from aeon.transformations.collection.convolution_based import MiniRocket
 from scipy.special import expit
@@ -132,48 +133,6 @@ def build_ts_snap_raw(data_tools, tool_id, hole_id, tstar,
         X[i, 0] = data_tools[tool][h, ts_r : ts_r + n_samp]
     return X
 
-def get_metrics(y, p, thr=0.5):
-    if len(np.unique(y)) < 2 or np.ptp(p) < 1e-9:
-        return accuracy_score(y, p >= thr), 0.5, f1_score(y, p >= thr)
-    return (accuracy_score(y, p >= thr),
-            roc_auc_score(y, p),
-            f1_score(y, p >= thr))
-
-
-def boot_ci(y, p, n_boot=500, thr=0.5, rng=None):
-    rng = rng or np.random.default_rng(42)
-    n   = len(y)
-    acc_b = np.full(n_boot, np.nan)
-    auc_b = np.full(n_boot, np.nan)
-    f1_b  = np.full(n_boot, np.nan)
-    for i in range(n_boot):
-        idx = rng.integers(0, n, n);  yb, pb = y[idx], p[idx]
-        if yb.sum() in (0, n):
-            continue
-        acc_b[i] = accuracy_score(yb, pb >= thr)
-        auc_b[i] = roc_auc_score(yb, pb)
-        f1_b[i]  = f1_score(yb, pb >= thr)
-    lo = lambda v: np.nanpercentile(v, 2.5)
-    hi = lambda v: np.nanpercentile(v, 97.5)
-    return lo(acc_b), hi(acc_b), lo(auc_b), hi(auc_b), lo(f1_b), hi(f1_b)
-
-
-def post_ci(y, draws, thr=0.5):
-    n_draws = draws.shape[1]
-    acc_d = np.full(n_draws, np.nan)
-    auc_d = np.full(n_draws, np.nan)
-    f1_d  = np.full(n_draws, np.nan)
-    for d in range(n_draws):
-        pd_ = draws[:, d]
-        if np.any(~np.isfinite(pd_)) or pd_.max() - pd_.min() < 1e-9:
-            continue
-        acc_d[d] = accuracy_score(y, pd_ >= thr)
-        auc_d[d] = roc_auc_score(y, pd_)
-        f1_d[d]  = f1_score(y, pd_ >= thr)
-    lo = lambda v: np.nanpercentile(v, 2.5)
-    hi = lambda v: np.nanpercentile(v, 97.5)
-    return lo(acc_d), hi(acc_d), lo(auc_d), hi(auc_d), lo(f1_d), hi(f1_d)
-
 
 def freq_fold(X_tr, X_te, y_tr, n_boot=N_BOOT, rng=None):
     rng = rng or np.random.default_rng(42)
@@ -182,30 +141,50 @@ def freq_fold(X_tr, X_te, y_tr, n_boot=N_BOOT, rng=None):
     ok_te = np.isfinite(X_te).all(axis=1)
     X_tr_c = X_tr[ok_tr];  y_tr_c = y_tr[ok_tr]
 
-    p_out   = np.full(len(X_te),          np.nan, dtype=np.float32)
+    p_out   = np.full(len(X_te),           np.nan, dtype=np.float32)
     drw_out = np.full((len(X_te), n_boot), np.nan, dtype=np.float32)
 
     if len(X_tr_c) == 0 or len(np.unique(y_tr_c)) < 2 or ok_te.sum() == 0:
         return p_out, drw_out
 
-    mu, sd  = X_tr_c.mean(0), X_tr_c.std(0) + 1e-8
-    Xtr_z   = (X_tr_c - mu) / sd
-    Xte_z   = (X_te[ok_te] - mu) / sd
+    mu, sd = X_tr_c.mean(0), X_tr_c.std(0) + 1e-8
+    Xtr_z  = (X_tr_c - mu) / sd
+    Xte_z  = (X_te[ok_te] - mu) / sd
 
     N_tr    = len(y_tr_c)
-    
-    p_draws = np.full((ok_te.sum(), n_boot), np.nan, dtype=np.float32)
-    clf = RidgeClassifierCV(alphas=1/np.array([0.001, 0.01, 0.1, 1.0, 2.0, 5.0]))
+    n_valid = ok_te.sum()
+
+    # Selección de C en el fold completo
+    cv_clf = LogisticRegressionCV(
+        Cs=[10, 1, 0.5, 0.1, 0.01],
+        l1_ratios=(0,),
+        scoring='neg_log_loss',
+        cv=5,
+        solver='lbfgs',
+        max_iter=1000,
+        random_state=0,
+        use_legacy_attributes=False,
+    )
+    cv_clf.fit(Xtr_z, y_tr_c)
+    best_C = float(cv_clf.C_)
+
+    # Bootstrap con C fijo
+    p_draws = np.full((n_valid, n_boot), np.nan, dtype=np.float32)  
+    clf = LogisticRegression(
+        C=best_C,
+        solver='lbfgs',
+        l1_ratio=0.0,
+        max_iter=500,
+    )
     for b in range(n_boot):
         idx = rng.integers(0, N_tr, N_tr)
         Xb, yb = Xtr_z[idx], y_tr_c[idx]
         if len(np.unique(yb)) < 2:
             continue
         clf.fit(Xb, yb)
-        score = clf.decision_function(Xte_z)
-        p_draws[:, b] = expit(score).astype(np.float32)
+        p_draws[:, b] = clf.predict_proba(Xte_z)[:, 1]  
 
-    drw_out[ok_te] = p_draws
+    drw_out[ok_te] = p_draws                                        
     p_out[ok_te]   = np.nanmean(p_draws, axis=1).astype(np.float32)
     return p_out, drw_out
 
@@ -248,6 +227,30 @@ def bayes_fold(sm, X_tr, X_te, y_tr, n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=Non
     p_out[ok_te]   = p_draws.mean(axis=1).astype(np.float32)
     return p_out, drw_out
 
+def hdi_array(draws: np.ndarray, prob: float = 0.95) -> tuple[np.ndarray, np.ndarray]:
+    n_events, _ = draws.shape
+    lo = np.full(n_events, np.nan, dtype=np.float32)
+    hi = np.full(n_events, np.nan, dtype=np.float32)
+
+    for i in range(n_events):
+        d = draws[i]
+        d = d[np.isfinite(d)]
+        n = len(d)
+        if n < 4:
+            continue
+        n_incl = int(np.floor(prob * n))
+        if n_incl >= n:
+            lo[i] = float(d.min())
+            hi[i] = float(d.max())
+            continue
+        d_sorted = np.sort(d)
+        # width de cada ventana posible
+        widths = d_sorted[n_incl:] - d_sorted[: n - n_incl]
+        best   = int(np.argmin(widths))
+        lo[i]  = float(d_sorted[best])
+        hi[i]  = float(d_sorted[best + n_incl])
+
+    return lo, hi
 
 def fmt(pt, lo, hi):
     return f"{pt:.3f} [{lo:.3f}, {hi:.3f}]"
@@ -323,7 +326,7 @@ X_raw, X_iir = build_features(
 )
 print(f"X_raw={X_raw.shape}  X_iir={X_iir.shape}")
 
-# ==== Índices LOTO ====
+# ==== LOTO indexes ====
 idx_dev  = np.where(tool_id != TOOL_HOLD)[0]
 idx_hold = np.where(tool_id == TOOL_HOLD)[0]
 y_dev    = y[idx_dev]
@@ -342,12 +345,16 @@ te_loc = lambda te: np.array([g2loc[i] for i in te])
 sm = cmdstanpy.CmdStanModel(stan_file="src/logit_dyn.stan")
 
 ALPHAS_MR = 1/np.array([0.01, 0.1, 1.0, 2.0, 5.0, 10.0])
+CS_MR     = 1.0 / ALPHAS_MR          
 
-# ==== Arrays LOTO (n_all para mantener índices globales) ====
+# ==== Arrays LOTO ====
 kw = dict(dtype=np.float32)
 P_Fr    = np.full((N_SNAPS, n_all), np.nan, **kw)
 P_Fr_lo = np.full((N_SNAPS, n_all), np.nan, **kw)
 P_Fr_hi = np.full((N_SNAPS, n_all), np.nan, **kw)
+P_Fi    = np.full((N_SNAPS, n_dev), np.nan, **kw)
+P_Fi_lo = np.full((N_SNAPS, n_dev), np.nan, **kw)
+P_Fi_hi = np.full((N_SNAPS, n_dev), np.nan, **kw)
 P_A     = np.full((N_SNAPS, n_all), np.nan, **kw)
 P_A_lo  = np.full((N_SNAPS, n_all), np.nan, **kw)
 P_A_hi  = np.full((N_SNAPS, n_all), np.nan, **kw)
@@ -357,12 +364,23 @@ P_Bp_hi = np.full((N_SNAPS, n_all), np.nan, **kw)
 P_MR     = np.full((N_SNAPS, n_all), np.nan, **kw)
 P_MR_raw = np.full((N_SNAPS, n_all), np.nan, **kw)
 
-# ==== Arrays Holdout ====
-P_Fr_h     = np.full((N_SNAPS, n_hold), np.nan, **kw)
-P_A_h      = np.full((N_SNAPS, n_hold), np.nan, **kw)
-P_Bp_h     = np.full((N_SNAPS, n_hold), np.nan, **kw)
-P_MR_h     = np.full((N_SNAPS, n_hold), np.nan, **kw)
-P_MR_raw_h = np.full((N_SNAPS, n_hold), np.nan, **kw)
+# ==== Arrays Holdout — medias ====           # 
+P_Fr_h    = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_Fi_h    = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_A_h     = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_Bp_h    = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_MR_h    = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_MR_raw_h= np.full((N_SNAPS, n_hold), np.nan, **kw)
+
+# ==== Arrays Holdout — intervalos ====
+P_Fr_h_lo  = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_Fr_h_hi  = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_Fi_h_lo  = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_Fi_h_hi  = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_A_h_lo   = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_A_h_hi   = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_Bp_h_lo  = np.full((N_SNAPS, n_hold), np.nan, **kw)
+P_Bp_h_hi  = np.full((N_SNAPS, n_hold), np.nan, **kw)
 
 
 # ── LOTO ──
@@ -374,21 +392,15 @@ for s in range(N_SNAPS):
     n_r    = FACTOR_RAW * (s + 1)
     n_i    = FACTOR_IIR * (s + 1) * 6
 
-    draws_Fr = np.full((n_dev, N_DRAWS), np.nan, **kw)
-    draws_A  = np.full((n_dev, N_DRAWS), np.nan, **kw)
-    draws_Bp = np.full((n_dev, N_DRAWS), np.nan, **kw)
-
-    X_ts      = build_ts_snap(features_tools, tool_id, hole_id, tstar,
-                               CH_MR, n_samp, MAX_DELAY)
-    valid     = np.isfinite(X_ts).all(axis=(1, 2))
-
+    X_ts     = build_ts_snap(features_tools, tool_id, hole_id, tstar,
+                              CH_MR, n_samp, MAX_DELAY)
+    valid    = np.isfinite(X_ts).all(axis=(1, 2))
     X_ts_raw  = build_ts_snap_raw(data_tools, tool_id, hole_id, tstar,
                                    n_samp, MAX_DELAY)
     valid_raw = np.isfinite(X_ts_raw).all(axis=(1, 2))
 
     for g in TOOLS_DEV:
         tr, te = loto[g]["tr"], loto[g]["te"]
-        tl     = te_loc(te)
 
         # Freq LR Raw
         mn, drw = freq_fold(X_raw[s, tr, :n_r], X_raw[s, te, :n_r], y[tr],
@@ -396,56 +408,67 @@ for s in range(N_SNAPS):
         P_Fr[s, te]    = mn
         P_Fr_lo[s, te] = np.nanpercentile(drw, 2.5,  axis=1)
         P_Fr_hi[s, te] = np.nanpercentile(drw, 97.5, axis=1)
-        
+
+        # Freq LR IIR
+        mn, drw = freq_fold(X_iir[s, tr, :n_i], X_iir[s, te, :n_i], y[tr],
+                            n_boot=N_DRAWS, rng=RNG)
+        P_Fi[s, te]    = mn
+        P_Fi_lo[s, te] = np.nanpercentile(drw, 2.5,  axis=1)
+        P_Fi_hi[s, te] = np.nanpercentile(drw, 97.5, axis=1)
 
         # Bayes LR Raw
         mn, drw = bayes_fold(sm, X_raw[s, tr, :n_r], X_raw[s, te, :n_r], y[tr],
                              n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
         P_A[s, te]    = mn
-        P_A_lo[s, te] = np.nanpercentile(drw, 2.5,  axis=1)
-        P_A_hi[s, te] = np.nanpercentile(drw, 97.5, axis=1)
-        
+        lo, hi = hdi_array(drw)
+        P_A_lo[s, te] = lo
+        P_A_hi[s, te] = hi
 
         # Bayes LR IIR
         mn, drw = bayes_fold(sm, X_iir[s, tr, :n_i], X_iir[s, te, :n_i], y[tr],
                              n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
         P_Bp[s, te]    = mn
-        P_Bp_lo[s, te] = np.nanpercentile(drw, 2.5,  axis=1)
-        P_Bp_hi[s, te] = np.nanpercentile(drw, 97.5, axis=1)
-        
+        lo, hi = hdi_array(drw)
+        P_Bp_lo[s, te] = lo
+        P_Bp_hi[s, te] = hi
 
-        # MiniRocket Raw
-        tr_v = tr[valid_raw[tr]]
-        te_v = te[valid_raw[te]]
-        if len(tr_v) > 0 and len(te_v) > 0 and len(np.unique(y[tr_v])) > 1:
+        # MiniRocket Raw — LOTO
+        tr_v_r = tr[valid_raw[tr]]
+        te_v_r = te[valid_raw[te]]
+        if len(tr_v_r) > 0 and len(te_v_r) > 0 and len(np.unique(y[tr_v_r])) > 1:
             mr_raw = MiniRocket(random_state=42)
-            mr_raw.fit(X_ts_raw[tr_v])
-            Ztr = mr_raw.transform(X_ts_raw[tr_v])
-            Zte = mr_raw.transform(X_ts_raw[te_v])
+            mr_raw.fit(X_ts_raw[tr_v_r])
+            Ztr    = mr_raw.transform(X_ts_raw[tr_v_r])
+            Zte    = mr_raw.transform(X_ts_raw[te_v_r])
             ok_col = np.isfinite(Ztr).all(0) & np.isfinite(Zte).all(0)
-            clf = RidgeClassifierCV(alphas=ALPHAS_MR)
-            clf.fit(Ztr[:, ok_col], y[tr_v])
-            score = clf.decision_function(Zte[:, ok_col])
-            P_MR_raw[s, te_v] = expit(score).astype(np.float32)
+            clf = LogisticRegressionCV(
+                Cs=CS_MR, l1_ratios=(0,), scoring='neg_log_loss',
+                cv=5, solver='lbfgs', max_iter=1000, use_legacy_attributes=False,
+            )
+            clf.fit(Ztr[:, ok_col], y[tr_v_r])
+            P_MR_raw[s, te_v_r] = clf.predict_proba(Zte[:, ok_col])[:, 1].astype(np.float32)
 
-        # MiniRocket IIR
+        # MiniRocket IIR — LOTO
         tr_v = tr[valid[tr]]
         te_v = te[valid[te]]
         if len(tr_v) > 0 and len(te_v) > 0 and len(np.unique(y[tr_v])) > 1:
             mr = MiniRocket(random_state=42)
             mr.fit(X_ts[tr_v])
-            Ztr = mr.transform(X_ts[tr_v])
-            Zte = mr.transform(X_ts[te_v])
+            Ztr    = mr.transform(X_ts[tr_v])
+            Zte    = mr.transform(X_ts[te_v])
             ok_col = np.isfinite(Ztr).all(0) & np.isfinite(Zte).all(0)
-            clf = RidgeClassifierCV(alphas=ALPHAS_MR)
+            clf = LogisticRegressionCV(
+                Cs=CS_MR, l1_ratios=(0,), scoring='neg_log_loss',
+                cv=5, solver='lbfgs', max_iter=1000, use_legacy_attributes=False,
+            )
             clf.fit(Ztr[:, ok_col], y[tr_v])
-            score = clf.decision_function(Zte[:, ok_col])
-            P_MR[s, te_v] = expit(score).astype(np.float32)
+            P_MR[s, te_v] = clf.predict_proba(Zte[:, ok_col])[:, 1].astype(np.float32)
 
-    print(f"  snap {s:02d}/{N_SNAPS-1}  ({time.time()-t0:.1f}s)")
+    print(f"  loto snap {s:02d}/{N_SNAPS-1}  ({time.time()-t0:.1f}s)")
 
 np.savez("probs_dev.npz",
          P_Fr=P_Fr, P_Fr_lo=P_Fr_lo, P_Fr_hi=P_Fr_hi,
+         P_Fi=P_Fi, P_Fi_lo=P_Fi_lo, P_Fi_hi=P_Fi_hi,   
          P_A=P_A,   P_A_lo=P_A_lo,   P_A_hi=P_A_hi,
          P_Bp=P_Bp, P_Bp_lo=P_Bp_lo, P_Bp_hi=P_Bp_hi,
          P_MR=P_MR, P_MR_raw=P_MR_raw,
@@ -462,40 +485,57 @@ for s in range(N_SNAPS):
     n_r    = FACTOR_RAW * (s + 1)
     n_i    = FACTOR_IIR * (s + 1) * 6
 
-    # Freq LR Raw
-    mn, _ = freq_fold(X_raw[s, idx_dev, :n_r], X_raw[s, idx_hold, :n_r],
-                      y_dev, n_boot=N_DRAWS, rng=RNG)
-    P_Fr_h[s] = mn
+    # Freq LR Raw                              
+    mn, drw    = freq_fold(X_raw[s, idx_dev, :n_r], X_raw[s, idx_hold, :n_r],
+                           y_dev, n_boot=N_DRAWS, rng=RNG)
+    P_Fr_h[s]    = mn
+    P_Fr_h_lo[s] = np.nanpercentile(drw, 2.5,  axis=1)
+    P_Fr_h_hi[s] = np.nanpercentile(drw, 97.5, axis=1)
+
+    # Freq LR IIR
+    mn, drw    = freq_fold(X_iir[s, idx_dev, :n_i], X_iir[s, idx_hold, :n_i],
+                           y_dev, n_boot=N_DRAWS, rng=RNG)
+    P_Fi_h[s]    = mn
+    P_Fi_h_lo[s] = np.nanpercentile(drw, 2.5,  axis=1)
+    P_Fi_h_hi[s] = np.nanpercentile(drw, 97.5, axis=1)
 
     # Bayes LR Raw
-    mn, _ = bayes_fold(sm, X_raw[s, idx_dev, :n_r], X_raw[s, idx_hold, :n_r],
-                       y_dev, n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
-    P_A_h[s] = mn
+    mn, drw    = bayes_fold(sm, X_raw[s, idx_dev, :n_r], X_raw[s, idx_hold, :n_r],
+                            y_dev, n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
+    P_A_h[s]    = mn
+    lo, hi = hdi_array(drw)
+    P_A_h_lo[s] = lo
+    P_A_h_hi[s] = hi
 
     # Bayes LR IIR
-    mn, _ = bayes_fold(sm, X_iir[s, idx_dev, :n_i], X_iir[s, idx_hold, :n_i],
-                       y_dev, n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
-    P_Bp_h[s] = mn
+    mn, drw    = bayes_fold(sm, X_iir[s, idx_dev, :n_i], X_iir[s, idx_hold, :n_i],
+                            y_dev, n_draws=N_DRAWS, prior_sd=PRIOR_SD, rng=RNG)
+    P_Bp_h[s]    = mn
+    lo, hi = hdi_array(drw)
+    P_Bp_h_lo[s] = lo
+    P_Bp_h_hi[s] = hi
 
-    # MiniRocket Raw
+    # MiniRocket Raw — Holdout
     X_ts_raw_h  = build_ts_snap_raw(data_tools, tool_id, hole_id, tstar,
                                      n_samp, MAX_DELAY)
     valid_raw_h = np.isfinite(X_ts_raw_h).all(axis=(1, 2))
-    tr_v_r = idx_dev[valid_raw_h[idx_dev]]
-    te_v_r = idx_hold[valid_raw_h[idx_hold]]
+    tr_v_r      = idx_dev[valid_raw_h[idx_dev]]
+    te_v_r      = idx_hold[valid_raw_h[idx_hold]]
     if len(tr_v_r) > 0 and len(te_v_r) > 0 and len(np.unique(y[tr_v_r])) > 1:
         mr_raw = MiniRocket(random_state=42)
         mr_raw.fit(X_ts_raw_h[tr_v_r])
-        Ztr = mr_raw.transform(X_ts_raw_h[tr_v_r])
-        Zte = mr_raw.transform(X_ts_raw_h[te_v_r])
+        Ztr    = mr_raw.transform(X_ts_raw_h[tr_v_r])
+        Zte    = mr_raw.transform(X_ts_raw_h[te_v_r])
         ok_col = np.isfinite(Ztr).all(0) & np.isfinite(Zte).all(0)
-        clf = RidgeClassifierCV(alphas=ALPHAS_MR)
+        clf = LogisticRegressionCV(
+            Cs=CS_MR, l1_ratio=0.0, scoring='neg_log_loss',
+            cv=5, solver='lbfgs', max_iter=1000, use_legacy_attributes=False,
+        )
         clf.fit(Ztr[:, ok_col], y[tr_v_r])
-        score = clf.decision_function(Zte[:, ok_col])
         loc_v_r = np.searchsorted(idx_hold, te_v_r)
-        P_MR_raw_h[s, loc_v_r] = expit(score).astype(np.float32)
+        P_MR_raw_h[s, loc_v_r] = clf.predict_proba(Zte[:, ok_col])[:, 1].astype(np.float32)
 
-    # MiniRocket IIR
+    # MiniRocket IIR — Holdout
     X_ts_h  = build_ts_snap(features_tools, tool_id, hole_id, tstar,
                              CH_MR, n_samp, MAX_DELAY)
     valid_h = np.isfinite(X_ts_h).all(axis=(1, 2))
@@ -504,24 +544,28 @@ for s in range(N_SNAPS):
     if len(tr_v) > 0 and len(te_v) > 0 and len(np.unique(y[tr_v])) > 1:
         mr = MiniRocket(random_state=42)
         mr.fit(X_ts_h[tr_v])
-        Ztr = mr.transform(X_ts_h[tr_v])
-        Zte = mr.transform(X_ts_h[te_v])
+        Ztr    = mr.transform(X_ts_h[tr_v])
+        Zte    = mr.transform(X_ts_h[te_v])
         ok_col = np.isfinite(Ztr).all(0) & np.isfinite(Zte).all(0)
-        clf = RidgeClassifierCV(alphas=ALPHAS_MR)
+        clf = LogisticRegressionCV(
+            Cs=CS_MR, l1_ratio=0.0, scoring='neg_log_loss',
+            cv=5, solver='lbfgs', max_iter=1000, use_legacy_attributes=False,
+        )
         clf.fit(Ztr[:, ok_col], y[tr_v])
-        score = clf.decision_function(Zte[:, ok_col])
         loc_v = np.searchsorted(idx_hold, te_v)
-        P_MR_h[s, loc_v] = expit(score).astype(np.float32)
+        P_MR_h[s, loc_v] = clf.predict_proba(Zte[:, ok_col])[:, 1].astype(np.float32)
 
-    print(f"  hold snap {s:02d}/{N_SNAPS-1}  ({time.time()-t0_h:.1f}s)")
+    print(f"  hold snap {s:02d}/{N_SNAPS-1}  ({time.time()-t0_h:.1f}s)")  
 
 np.savez("probs_hold.npz",
-         P_Fr=P_Fr_h, P_A=P_A_h, P_Bp=P_Bp_h,
+         P_Fr=P_Fr_h, P_Fr_lo=P_Fr_h_lo, P_Fr_hi=P_Fr_h_hi,
+         P_Fi=P_Fi_h, P_Fi_lo=P_Fi_h_lo, P_Fi_hi=P_Fi_h_hi,
+         P_A=P_A_h,   P_A_lo=P_A_h_lo,   P_A_hi=P_A_h_hi,
+         P_Bp=P_Bp_h, P_Bp_lo=P_Bp_h_lo, P_Bp_hi=P_Bp_h_hi,
          P_MR=P_MR_h, P_MR_raw=P_MR_raw_h,
          y=y_hold.astype(np.int8), idx_hold=idx_hold)
+
 print(f"\nprobs_hold.npz guardado  ({time.time()-t0_h:.1f}s total)")
-
-
 # %%
 # ==== Merge Freq, Bayes & MiniRocket with TEASER ====
 dev   = np.load("probs_dev.npz")
@@ -533,5 +577,3 @@ np.savez("probs_dev.npz", **{k: dev[k] for k in dev},
 hold  = np.load("probs_hold.npz")
 np.savez("probs_hold.npz", **{k: hold[k] for k in hold},
          P_TE=t_raw["P_TE_h"], P_TE_IIR=t_iir["P_TE_IRR_h"])
-
-# %%
