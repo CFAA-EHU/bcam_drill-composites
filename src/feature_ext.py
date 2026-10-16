@@ -77,21 +77,8 @@ for tool in [2, 3, 4, 5]:
 
 
 #%%
-fig, axs = plt.subplots(4, 4, figsize=(14, 10), sharey='row')
-for i, tool in enumerate([2, 3, 4, 5]):
-    lp = features_tools[tool][:, 0, :]
-    for j, h in enumerate([0, 10, 99, 151]):
-        ax = axs[i, j]
-        ax.plot(lp[h], lw=0.7, color='steelblue')
-        t1 = t_star1[tool][h]
-        if t1 > 0:
-            ax.axvline(t1, color='crimson', lw=1.5, label=f't*₁={t1/fs*1e3:.0f} ms')
-        ax.set_title(f'T{tool} | agujero {h}')
-        ax.legend(fontsize=7)
-plt.tight_layout()
-plt.show()
+# ==== Script to get contact points & change in material
 
-#%%
 entry_material = {2: 'c', 3: 'a', 4: 'a', 5: 'c'}
 
 cuts_ = {
@@ -110,9 +97,9 @@ lp_norm = {}
 for tool in [2, 3, 4, 5]:
     lp   = features_tools[tool][:, 0, :]
     mat1 = entry_material[tool]
-    m0, m1 = cuts_[(tool, mat1)]                       # zona estable 1er material
-    lo   = lp[:, m0:m1].mean(axis=1, keepdims=True)   # media por agujero
-    lp_norm[tool] = lp - lo                            # primer plateau → 0
+    m0, m1 = cuts_[(tool, mat1)]                       
+    lo   = lp[:, m0:m1].mean(axis=1, keepdims=True)   
+    lp_norm[tool] = lp - lo                            
 
 
 K_DERIV2  = 8.0
@@ -152,56 +139,6 @@ for tool in [2, 3, 4, 5]:
     t_star2[tool] = t2
 
 
-
-#%%
-HOLES = list(range(141, 150))   # ← cambia el rango o lista concreta, ej. [100,105,110,...]
-
-n_holes_plot = len(HOLES)
-fig, axes = plt.subplots(n_holes_plot, 4,
-                         figsize=(16, n_holes_plot * 2),
-                         sharey=False)
-fig.suptitle(f'Auditoría agujeros {HOLES[0]}–{HOLES[-1]}', fontsize=12, fontweight='bold')
-
-for ri, hole in enumerate(HOLES):
-    for ci, tool in enumerate(tools):
-        ax  = axes[ri, ci]
-        sig = lp_norm[tool][hole]
-        t   = np.arange(len(sig)) / fs * 1e3
-
-        ax.plot(t, sig, color='gray', lw=0.5, alpha=0.8)
-
-        t1 = t_star1[tool][hole]
-        t2 = t_star2[tool][hole]
-
-        if t1 > 0:
-            ax.axvline(t1 / fs * 1e3, color='steelblue', lw=1.2)
-        if t2 > 0:
-            ax.axvline(t2 / fs * 1e3, color='tomato',    lw=1.2)
-
-        # título solo en la primera fila
-        if ri == 0:
-            ax.set_title(f'T{tool} entry={entry_material[tool].upper()}', fontsize=9)
-
-        # etiqueta de agujero solo en la primera columna
-        if ci == 0:
-            ax.set_ylabel(f'h={hole}', fontsize=8, rotation=0, labelpad=28)
-
-        ax.set_yticks([0, 0.5, 1])
-        ax.tick_params(labelsize=6)
-        ax.grid(True, alpha=0.25)
-
-        # tiempos detectados en texto pequeño
-        txt = ''
-        if t1 > 0: txt += f't1={t1/fs*1e3:.0f}'
-        if t2 > 0: txt += f'  t2={t2/fs*1e3:.0f}'
-        ax.set_title(txt if ri > 0 else f'T{tool} entry={entry_material[tool].upper()}\n{txt}',
-                     fontsize=6)
-
-plt.tight_layout()
-plt.show()
-
-
-#%%
 contact_points = {
     int(tool): {
         't1': t_star1[tool].tolist(),   # lista de ints, -1 = no detectado
@@ -210,7 +147,7 @@ contact_points = {
     for tool in [2, 3, 4, 5]
 }
 
-# metadata útil para reproducibilidad
+# metadata
 contact_points['_meta'] = {
     'fs': 10_000,
     'entry_material': entry_material,      # {2:'c', 3:'a', 4:'a', 5:'c'}
@@ -219,7 +156,7 @@ contact_points['_meta'] = {
     'PERSIST_N': PERSIST_N,
 }
 
-# guardar
+# Save
 #with open('contact_points.json', 'w') as f:
 #    json.dump(contact_points, f, indent=2)
 

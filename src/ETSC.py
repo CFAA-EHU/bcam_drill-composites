@@ -528,7 +528,7 @@ for s in range(N_SNAPS):
         Zte    = mr_raw.transform(X_ts_raw_h[te_v_r])
         ok_col = np.isfinite(Ztr).all(0) & np.isfinite(Zte).all(0)
         clf = LogisticRegressionCV(
-            Cs=CS_MR, l1_ratio=0.0, scoring='neg_log_loss',
+            Cs=CS_MR, l1_ratios=(0,), scoring='neg_log_loss',
             cv=5, solver='lbfgs', max_iter=1000, use_legacy_attributes=False,
         )
         clf.fit(Ztr[:, ok_col], y[tr_v_r])
@@ -548,7 +548,7 @@ for s in range(N_SNAPS):
         Zte    = mr.transform(X_ts_h[te_v])
         ok_col = np.isfinite(Ztr).all(0) & np.isfinite(Zte).all(0)
         clf = LogisticRegressionCV(
-            Cs=CS_MR, l1_ratio=0.0, scoring='neg_log_loss',
+            Cs=CS_MR, l1_ratios=(0,), scoring='neg_log_loss',
             cv=5, solver='lbfgs', max_iter=1000, use_legacy_attributes=False,
         )
         clf.fit(Ztr[:, ok_col], y[tr_v])
