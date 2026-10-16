@@ -17,6 +17,7 @@ matplotlib.use("TkAgg")
 
 def _configure_cmdstan_from_env() -> None:
     """Ensure cmdstanpy can find CmdStan installed inside the active env."""
+    
     import os
     if os.environ.get('CMDSTAN'):
         return

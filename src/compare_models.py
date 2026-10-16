@@ -252,6 +252,6 @@ summary = (
 )
 
 print(summary.to_string(index=False))
-#df.to_csv("conf_threshold_analysis.csv", index=False)
+df.to_csv("conf_threshold_analysis.csv", index=False)
 
 #%%

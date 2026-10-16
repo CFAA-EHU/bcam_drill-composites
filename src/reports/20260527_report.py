@@ -406,8 +406,8 @@ axst.set_ylabel(r'$(d\,\text{Filtered})^2$')
 axs.legend(loc='upper left')
 axst.legend(loc='upper right')
 
-fig.savefig(
-    os.path.join(dir, f'Tool_{tool}_Fz_Change.png'), dpi=300)
+#fig.savefig(
+#    os.path.join(dir, f'Tool_{tool}_Fz_Change.png'), dpi=300)
 plt.show()
 
 # Plot zoom at the middle change
