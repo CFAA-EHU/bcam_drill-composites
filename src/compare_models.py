@@ -1,257 +1,239 @@
 #%%
-# ==== Imports ====
+# ══════════════════════════════════════════════════════════════════════════════
+# ETSC Analysis · Al/CFRP classification
+# ══════════════════════════════════════════════════════════════════════════════
+
+# ── 1. IMPORTS ────────────────────────────────────────────────────────────────
+import warnings; warnings.filterwarnings("ignore")
+
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
+from matplotlib.lines import Line2D
+from sklearn.metrics import roc_auc_score
 
-from sklearn.metrics           import accuracy_score, roc_auc_score, f1_score
+# ── 2. CONSTANTES ─────────────────────────────────────────────────────────────
+N_SNAPS     = 20
+WIN_MS      = 10                 # ms por snap
+SNAPS_REP   = np.arange(0,4)      # 10, 20, 30, 50 ms
+REPORT_SNAP = 1                  # 20 ms
+TAU_BASE    = 0.50
+THRESHOLDS  = [0.85, 0.90, 0.99]
+N_BOOT      = 2000
+SEED        = 42
+
+# ── 3. REGISTRO DE MODELOS ────────────────────────────────────────────────────
+
+MODEL_PAIRS = [
+    ("Freq LR",    "Raw", "P_Fr",      "P_Fr_lo",      "P_Fr_hi",
+                          "Ph_Fr",     "Ph_Fr_lo",     "Ph_Fr_hi"),
+    ("Freq LR",    "IIR", "P_Fi",      "P_Fi_lo",      "P_Fi_hi",
+                          "Ph_Fi",     "Ph_Fi_lo",     "Ph_Fi_hi"),
+    ("Bayes LR",   "Raw", "P_A",       "P_A_lo",       "P_A_hi",
+                          "Ph_A",      "Ph_A_lo",      "Ph_A_hi"),
+    ("Bayes LR",   "IIR", "P_Bp",      "P_Bp_lo",      "P_Bp_hi",
+                          "Ph_Bp",     "Ph_Bp_lo",     "Ph_Bp_hi"),
+    ("MiniRocket", "Raw", "P_MR_raw",  "P_MR_raw_lo",  "P_MR_raw_hi",
+                          "Ph_MR_raw", "Ph_MR_raw_lo", "Ph_MR_raw_hi"),
+    ("MiniRocket", "IIR", "P_MR",      "P_MR_lo",      "P_MR_hi",
+                          "Ph_MR",     "Ph_MR_lo",     "Ph_MR_hi"),
+    ("TEASER",     "Raw", "P_TE",      None,            None,
+                          "P_TE_h",    None,            None),
+    ("TEASER",     "IIR", "P_TE_IRR",  None,            None,
+                          "P_TE_IRR_h",None,            None),
+]
+
+# Todos los modelos en figuras (cambiar a MODEL_PAIRS[:-1] para excluir TEASER IIR)
+MODELS_FIG = MODEL_PAIRS
+
+PALETTE = {
+    ("Freq LR",    "Raw"): "#1f77b4",
+    ("Freq LR",    "IIR"): "#6baed6",
+    ("Bayes LR",   "Raw"): "#e6550d",
+    ("Bayes LR",   "IIR"): "#fd8d3c",
+    ("MiniRocket", "Raw"): "#31a354",
+    ("MiniRocket", "IIR"): "#74c476",
+    ("TEASER",     "Raw"): "#756bb1",
+    ("TEASER",     "IIR"): "#bcbddc",
+}
+LS_MAP = {"Raw": "-", "IIR": "--"}
+
+# ── 4. FUNCIONES MÉTRICAS ─────────────────────────────────────────────────────
+
+def hm(acc, snap):
+    """Harmonic mean de accuracy y earliness."""
+    early = 1.0 - (snap + 1) / N_SNAPS
+    d = acc + early
+    return 2.0 * acc * early / d if d > 0 else 0.0
+
+def auc(p, y):
+    """AUC-ROC; devuelve nan si falla."""
+    try:
+        return float(roc_auc_score(y, p))
+    except Exception:
+        return np.nan
+
+def cov_strict(p, tau):
+    """Fracción de muestras con max(p, 1−p) ≥ tau."""
+    return float((np.maximum(p, 1.0 - p) >= tau).mean())
+
+def get_tau(name):
+    """Umbral de clasificación según modelo."""
+    return 0.0 if name == "TEASER" else TAU_BASE
+
+def bootstrap(p, y, lo, hi, snap, tau=TAU_BASE):
+    """Standard bootstrap CI on ACC, AUC-ROC, HM.
+    tau: umbral de clasificación (0.50 para LR/MiniRocket, 0.0 para TEASER).
+    lo/hi: no se usan en el resampling (compatibilidad de firma). None → CI=nan."""
+    acc_ = float(((p >= tau) == y).mean())
+    auc_ = auc(p, y)
+    hm_  = hm(acc_, snap)
+
+    if lo is None:
+        nan = np.nan
+        return acc_, nan, nan, auc_, nan, nan, hm_, nan, nan
+
+    rng  = np.random.default_rng(SEED)
+    n    = len(y)
+    accs = np.empty(N_BOOT)
+    aucs = np.empty(N_BOOT)
+    hms  = np.empty(N_BOOT)
+
+    for b in range(N_BOOT):
+        idx     = rng.integers(0, n, n)
+        pb, yb  = p[idx], y[idx]
+        ab      = float(((pb >= tau) == yb).mean())
+        accs[b] = ab
+        hms[b]  = hm(ab, snap)
+        try:    aucs[b] = roc_auc_score(yb, pb)
+        except: aucs[b] = np.nan
+
+    def ci(arr):
+        a = arr[np.isfinite(arr)]
+        return (float(np.percentile(a, 2.5)),
+                float(np.percentile(a, 97.5))) if len(a) else (np.nan, np.nan)
+
+    a_lo, a_hi = ci(accs)
+    u_lo, u_hi = ci(aucs)
+    h_lo, h_hi = ci(hms)
+    return acc_, a_lo, a_hi, auc_, u_lo, u_hi, hm_, h_lo, h_hi
+
+
+
+# ── 5. FUNCIONES AUXILIARES ───────────────────────────────────────────────────
+
+def fmt_ci(val, lo, hi, d=3):
+    """Formatea 'val [lo, hi]'; omite corchetes si lo es nan (TEASER)."""
+    f = f"{{:.{d}f}}"
+    if np.isnan(lo):
+        return f.format(val)
+    return f"{f.format(val)} [{f.format(lo)}, {f.format(hi)}]"
+
+def get_arrays(all_, pk, lok, hik, snap, idx=None):
+    """
+    Extrae (p, lo, hi) del snap indicado, opcionalmente sub-indexado por idx.
+    idx = None  →  array holdout (Ph_*, ya shape 304, sin re-indexar).
+    Devuelve solo filas finitas + máscara booleana original.
+    """
+    p  = all_[pk][snap]  if idx is None else all_[pk][snap][idx]
+    lo = (all_[lok][snap] if idx is None else all_[lok][snap][idx]) if lok else None
+    hi = (all_[hik][snap] if idx is None else all_[hik][snap][idx]) if hik else None
+    mask = np.isfinite(p)
+    return (p[mask],
+            lo[mask] if lo is not None else None,
+            hi[mask] if hi is not None else None,
+            mask)
+
+def pretty_print(df, title):
+    """Imprime tabla con línea en blanco entre grupos de t (ms)."""
+    print("\n" + "="*112 + f"\n{title}\n" + "="*112)
+    lines  = df.to_string(index=False).split("\n")
+    prev_t = None
+    print(lines[0])
+    for line, (_, row) in zip(lines[1:], df.iterrows()):
+        if prev_t is not None and row["t (ms)"] != prev_t:
+            print()
+        print(line)
+        prev_t = row["t (ms)"]
 
 #%%
-# ==== Setup ====
-TOOLS     = [2, 3, 4, 5]
-TOOLS_DEV = [2, 3, 4]
-TOOL_HOLD = 5
-SNAP_SAMP = 100
-N_SNAPS   = 20
-WIN_SAMP = N_SNAPS * SNAP_SAMP
-THR       = 0.5
-N_BOOT    = 500
-SNAPS_REP = np.arange(0, N_SNAPS, 1)   
-RNG       = np.random.default_rng(42)
-dt        = 1 / 10000
+# ── 6. CARGA DE DATOS ─────────────────────────────────────────────────────────
+all_ = dict(np.load("probs_all.npz"))
 
+# Índices
+idx_dev  = all_["idx_dev"].astype(int)   # (912,)  muestras de desarrollo
+idx_hold = all_["idx_hold"].astype(int)  # (304,)  muestras de holdout
 
-THRESHOLDS = [0.50, 0.85, 0.90, 0.95, 0.99]   # 0.50 = baseline
+# Etiquetas
+y_dev    = all_["y"][idx_dev].astype(int)   # (912,)
+y_hold   = all_["y"][idx_hold].astype(int)  # (304,)
 
-# Factor for sampling size in build_features (raw and iir)
-FACTOR_RAW = 10   
-FACTOR_IIR =  5   
+# Verificación rápida
+print("── Shapes ──────────────────────────────────────────────────")
+print(f"  idx_dev  : {idx_dev.shape}   y_dev  : {y_dev.shape}")
+print(f"  idx_hold : {idx_hold.shape}   y_hold : {y_hold.shape}")
 
-#%% 
-# === Functions ====
+print("\n── Balance de clases ────────────────────────────────────────")
+print(f"  Dev  : {y_dev.mean():.3f}  "
+      f"({y_dev.sum()} positivos / {len(y_dev)} total)")
+print(f"  Hold : {y_hold.mean():.3f}  "
+      f"({y_hold.sum()} positivos / {len(y_hold)} total)")
 
-def get_metrics(y, p, thr=0.5):
-    if len(np.unique(y)) < 2 or np.ptp(p) < 1e-9:
-        return accuracy_score(y, p >= thr), 0.5, f1_score(y, p >= thr)
-    return (accuracy_score(y, p >= thr),
-            roc_auc_score(y, p),
-            f1_score(y, p >= thr))
+print("\n── Arrays disponibles ───────────────────────────────────────")
+for k, v in all_.items():
+    print(f"  {k:<18} shape {v.shape}  dtype {v.dtype}")
 
-def fmt(pt, lo, hi):
-    return f"{pt:.3f} [{lo:.3f}, {hi:.3f}]"
+print("\n── Comprobación de keys esperadas ───────────────────────────")
+expected = set()
+for _, _, pkd, lod, hid, pkh, loh, hih in MODEL_PAIRS:
+    expected.update([pkd, pkh])
+    if lod: expected.update([lod, hid, loh, hih])
 
-def boot_ci(y, p, n_boot=500, thr=0.5, rng=None):
-    rng = rng or np.random.default_rng(42)
-    n   = len(y)
-    acc_b = np.full(n_boot, np.nan)
-    auc_b = np.full(n_boot, np.nan)
-    f1_b  = np.full(n_boot, np.nan)
-    for i in range(n_boot):
-        idx = rng.integers(0, n, n);  yb, pb = y[idx], p[idx]
-        if yb.sum() in (0, n):
-            continue
-        acc_b[i] = accuracy_score(yb, pb >= thr)
-        auc_b[i] = roc_auc_score(yb, pb)
-        f1_b[i]  = f1_score(yb, pb >= thr)
-    lo = lambda v: np.nanpercentile(v, 2.5)
-    hi = lambda v: np.nanpercentile(v, 97.5)
-    return lo(acc_b), hi(acc_b), lo(auc_b), hi(auc_b), lo(f1_b), hi(f1_b)
+missing = expected - set(all_.keys())
+if missing:
+    print(f"  ⚠️  FALTAN: {missing}")
+else:
+    print("  ✓  Todas las keys del pipeline están presentes")
 
-# Function for create data-frame
-def make_rows(models, y, snaps_rep, N_SNAPS, thr=THR, n_boot=N_BOOT, seed=0):
-    rng  = np.random.default_rng(seed)
+#%%
+# ── 7. TABLA 1 · Dev (LOTO, Tools 2–4)  τ = 0.50 ────────────────────────────
+
+def build_table_dev(all_, idx_dev, y_dev):
     rows = []
-    for s in snaps_rep:
-        t_ms      = (s + 1) * 10
-        earliness = (s + 1) / N_SNAPS
-        for nombre, P in models:
-            p_arr = P[s]
-            ok    = np.isfinite(p_arr)
-            if ok.sum() == 0 or len(np.unique(y[ok])) < 2:
+    for snap in SNAPS_REP:
+        t_ms = (snap + 1) * WIN_MS
+        for name, rep, pkd, lod, hid, *_ in MODEL_PAIRS:
+            p_full = all_[pkd][snap][idx_dev]
+            cov    = float(np.isfinite(p_full).mean())
+            pm, lom, him, mask = get_arrays(all_, pkd, lod, hid, snap, idx_dev)
+            ym = y_dev[mask]
+
+            if len(ym) < 5:
+                rows.append({"Model": name, "Repr": rep, "t (ms)": t_ms,
+                             "Cov (κ)": f"{cov:.3f}",
+                             "Accuracy [95% CI]": "–",
+                             "AUC-ROC [95% CI]":  "–",
+                             "HM [95% CI]":       "–"})
                 continue
-            y_ok = y[ok];  p_ok = p_arr[ok]
-            acc, auc, f1 = get_metrics(y_ok, p_ok, thr)
-            hm  = 2 * acc * (1 - earliness) / (acc + (1 - earliness) + 1e-15)
-            al, ah, ul, uh, fl, fh = boot_ci(y_ok, p_ok, n_boot, thr, rng)
-            rows.append({"t (ms)": t_ms, "Model": nombre,
-                         "ACC": fmt(acc, al, ah),
-                         "AUC": fmt(auc, ul, uh),
-                         "F1" : fmt(f1,  fl, fh),
-                         "HM" : f"{hm:.3f}"})
-    return rows
 
-def make_rows_conf(models, y, snaps_rep, thresholds=THRESHOLDS,
-                   n_boot=N_BOOT, seed=0):
+            (acc, a_lo, a_hi,
+             auc_, u_lo, u_hi,
+             hm_,  h_lo, h_hi) = bootstrap(pm, ym, lom, him, snap)
 
-    rng  = np.random.default_rng(seed)
-    rows = []
+            rows.append({"Model":             name,
+                         "Repr":              rep,
+                         "t (ms)":            t_ms,
+                         "Cov (κ)":           f"{cov:.3f}",
+                         "Accuracy [95% CI]": fmt_ci(acc, a_lo, a_hi),
+                         "AUC-ROC [95% CI]":  fmt_ci(auc_, u_lo, u_hi),
+                         "HM [95% CI]":       fmt_ci(hm_,  h_lo, h_hi)})
 
-    for thr in thresholds:
-        lo_thr = 1 - thr
-
-        for s in snaps_rep:
-            t_ms      = (s + 1) * 10
-            earliness = (s + 1) / N_SNAPS
-
-            for nombre, P, P_lo, P_hi in models:
-                p_mean = P[s]
-                valid  = np.isfinite(p_mean) & (p_mean >= 0)
-
-                if P_lo is not None and P_hi is not None:
-                    # Criterio intervalo: el CI entero debe cruzar el umbral
-                    classified = valid & (
-                        (P_lo[s] >= thr)      |   # lower bound ≥ τ → Al
-                        (P_hi[s] <= lo_thr)       # upper bound ≤ 1-τ → CFRP
-                    )
-                else:
-                    # Criterio puntual
-                    classified = valid & ((p_mean >= thr) | (p_mean <= lo_thr))
-
-                n_valid = valid.sum()
-                n_cls   = classified.sum()
-                if n_valid == 0 or n_cls == 0:
-                    continue
-
-                coverage = n_cls / n_valid
-                y_c      = y[classified]
-                p_c      = p_mean[classified]   # ← media, no lo
-                y_pred   = (p_c >= 0.5).astype(int)
-                acc      = (y_pred == y_c).mean()
-                hm       = 2 * acc * (1 - earliness) / (acc + (1 - earliness) + 1e-15)
-
-                auc = roc_auc_score(y_c, p_c) if len(np.unique(y_c)) >= 2 else np.nan
-
-                acc_boots = []
-                for _ in range(n_boot):
-                    idx_b = rng.integers(0, n_cls, size=n_cls)
-                    y_b, p_b = y_c[idx_b], p_c[idx_b]
-                    acc_boots.append(((p_b >= 0.5).astype(int) == y_b).mean())
-                acc_lo, acc_hi = np.nanpercentile(acc_boots, [2.5, 97.5])
-
-                rows.append({
-                    "Threshold" : thr,
-                    "t (ms)"    : t_ms,
-                    "Model"     : nombre,
-                    "n_valid"   : int(n_valid),
-                    "n_cls"     : int(n_cls),
-                    "Coverage"  : round(coverage, 3),
-                    "Accuracy"  : round(acc,      3),
-                    "Acc_lo"    : round(acc_lo,   3),
-                    "Acc_hi"    : round(acc_hi,   3),
-                    "AUC"       : round(auc, 3) if not np.isnan(auc) else np.nan,
-                    "HM"        : round(hm,       3),
-                })
-
-    return pd.DataFrame(rows)
+    cols = ["Model", "Repr", "t (ms)", "Cov (κ)",
+            "Accuracy [95% CI]", "AUC-ROC [95% CI]", "HM [95% CI]"]
+    return pd.DataFrame(rows, columns=cols)
 
 
-#%%
-# ==== Metrics DataFrame ====
-# Load data
-N_SNAPS = 20
-dev  = np.load("probs_dev.npz")
-hold = np.load("probs_hold.npz")
-
-y_all    = dev["y"].astype(int)
-idx_dev  = dev["idx_dev"]
-idx_hold = hold["idx_hold"] 
-y_dev    = y_all[idx_dev]
-y_hold   = hold["y"].astype(int)
-
-
-# Models
-models_dev = [
-    ("Freq  LR Raw",  dev["P_Fr"][:, idx_dev]),
-    ("Bayes LR Raw",  dev["P_A"] [:, idx_dev]),
-    ("Bayes LR IIR",  dev["P_Bp"][:, idx_dev]),
-    ("MiniRocket Raw", dev["P_MR_raw"][:, idx_dev]),
-    ("MiniRocket IIR",    dev["P_MR"][:, idx_dev]),
-    ("TEASER Raw",    dev["P_TE"][:, idx_dev]),     
-    ("TEASER IIR",    dev["P_TE_IIR"][:, idx_dev]), 
-]
-
-models_hold = [
-    ("Freq  LR Raw",  hold["P_Fr"]),
-    ("Bayes LR Raw",  hold["P_A"]),
-    ("Bayes LR IIR",  hold["P_Bp"]),
-    ("MiniRocket Raw", hold["P_MR_raw"]),
-    ("MiniRocket IIR",    hold["P_MR"]),
-    ("TEASER Raw",    hold["P_TE"]),                 
-    ("TEASER IIR",    hold["P_TE_IIR"]),             
-]
-
-dev_rows  = make_rows(models_dev,  y_dev,  SNAPS_REP, N_SNAPS)
-hold_rows = make_rows(models_hold, y_hold, SNAPS_REP, N_SNAPS)
-
-print("\n═══ Métricas LOTO — dev set (Tools 2,3,4) ═══")
-print(pd.DataFrame(dev_rows).to_string(index=False))
-
-print("\n═══ Métricas Holdout — Tool 5 ═══")
-print(pd.DataFrame(hold_rows).to_string(index=False))
-
-# %%
-# === Metrics with different confidence thresholds ===
-
-# Load estimated probabilities in train/test
-pr_dev  = np.load("probs_dev.npz")
-pr_hold = np.load("probs_hold.npz")
-
-
-idx_dev  = pr_dev["idx_dev"]
-y_dev    = pr_dev["y"][idx_dev].astype(int)
-y_hold   = pr_hold["y"].astype(int)
-
-
-models_dev = [
-    ("Freq LR Raw",    pr_dev["P_Fr"][:, idx_dev],
-                       pr_dev["P_Fr_lo"][:, idx_dev], pr_dev["P_Fr_hi"][:, idx_dev]),
-    ("Freq LR IIR",    pr_dev["P_Fi"][:, idx_dev],
-                       pr_dev["P_Fi_lo"][:, idx_dev], pr_dev["P_Fi_hi"][:, idx_dev]),
-    ("Bayes LR Raw",   pr_dev["P_A"][:, idx_dev],
-                       pr_dev["P_A_lo"][:, idx_dev],  pr_dev["P_A_hi"][:, idx_dev]),
-    ("Bayes LR IIR",   pr_dev["P_Bp"][:, idx_dev],
-                       pr_dev["P_Bp_lo"][:, idx_dev], pr_dev["P_Bp_hi"][:, idx_dev]),
-    ("MiniRocket Raw", pr_dev["P_MR_raw"][:, idx_dev], None, None),
-    ("MiniRocket IIR", pr_dev["P_MR"][:, idx_dev],    None, None),
-    ("TEASER Raw",     pr_dev["P_TE"][:, idx_dev],    None, None),
-    ("TEASER IIR",     pr_dev["P_TE_IIR"][:, idx_dev], None, None),
-]
-
-models_hold = [
-    ("Freq LR Raw",    pr_hold["P_Fr"],
-                       pr_hold["P_Fr_lo"], pr_hold["P_Fr_hi"]),
-    ("Freq LR IIR",    pr_hold["P_Fi"],
-                       pr_hold["P_Fi_lo"], pr_hold["P_Fi_hi"]),
-    ("Bayes LR Raw",   pr_hold["P_A"],
-                       pr_hold["P_A_lo"],  pr_hold["P_A_hi"]),
-    ("Bayes LR IIR",   pr_hold["P_Bp"],
-                       pr_hold["P_Bp_lo"], pr_hold["P_Bp_hi"]),
-    ("MiniRocket Raw", pr_hold["P_MR_raw"], None, None),
-    ("MiniRocket IIR", pr_hold["P_MR"],    None, None),
-    ("TEASER Raw",     pr_hold["P_TE"],    None, None),
-    ("TEASER IIR",     pr_hold["P_TE_IIR"], None, None),
-]
-
-snaps_rep = list(range(10))   
-
-df_dev  = make_rows_conf(models_dev,  y_dev,  snaps_rep)
-df_hold = make_rows_conf(models_hold, y_hold, snaps_rep)
-df_dev["Set"]  = "Dev"
-df_hold["Set"] = "Hold"
-df = pd.concat([df_dev, df_hold], ignore_index=True)
-
-# Summary data frame
-summary = (
-    df[df["Coverage"] >= 0.5]
-    .sort_values("HM", ascending=False)
-    .groupby(["Set", "Threshold", "Model"])
-    .first()
-    .reset_index()
-    [["Set", "Threshold", "Model", "t (ms)",
-      "Coverage", "Accuracy", "Acc_lo", "Acc_hi", "HM"]]
-)
-
-print(summary.to_string(index=False))
-df.to_csv("conf_threshold_analysis.csv", index=False)
-
-#%%
+print("Computando Tabla 1 …")
+df_dev = build_table_dev(all_, idx_dev, y_dev)
+pretty_print(df_dev, "Table 1 · Dev (LOTO, Tools 2–4)  τ = 0.50")
