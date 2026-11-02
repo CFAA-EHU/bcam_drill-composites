@@ -611,17 +611,3 @@ np.savez("probs_hold.npz",
          y=y_hold.astype(np.int8), idx_hold=idx_hold)
 print(f"\nprobs_hold.npz guardado  ({time.time()-t0_h:.1f}s total)")
 
-# %%
-# ==== Merge Freq, Bayes & MiniRocket with TEASER ====
-dev   = np.load("probs_dev.npz")
-t_raw = np.load("teaser_output.npz")
-t_iir = np.load("teaser_output_IIR.npz")
-
-np.savez("probs_dev_tmp.npz", **{k: dev[k] for k in dev},
-         P_TE=t_raw["P_TE"], P_TE_IIR=t_iir["P_TE_IRR"])
-os.replace("probs_dev_tmp.npz", "probs_dev.npz")
-
-hold  = np.load("probs_hold.npz")
-np.savez("probs_hold_tmp.npz", **{k: hold[k] for k in hold},
-         P_TE=t_raw["P_TE_h"], P_TE_IIR=t_iir["P_TE_IRR_h"])
-os.replace("probs_hold_tmp.npz", "probs_hold.npz")

@@ -1,10 +1,10 @@
 #%%
 import time
-import json
 import numpy as np
-import helper
 from aeon.classification.early_classification import TEASER
 from aeon.classification.interval_based import TimeSeriesForestClassifier
+
+# ==== Load data ====
 
 TOOLS     = [2, 3, 4, 5]
 TOOLS_DEV = [2, 3]
@@ -15,10 +15,11 @@ WIN_SAMP  = N_SNAPS * SNAP_SAMP
 CLASS_PTS = [(s + 1) * SNAP_SAMP for s in range(N_SNAPS)]
 SEED      = 42
 GRID_N_EST  = GRID_N_EST = [3, 5, 8, 12, 25]
-INNER_VAL   = TOOLS[2]    # Tool 4 como fold de validación interna
+INNER_VAL   = TOOLS[2]    # Tool 4 for internal CV
 MAX_DELAY = 65
 
 #%%
+# ==== Functions ====
 def hm_score(acc, snap):
     early = 1.0 - (snap + 1) / N_SNAPS
     d = acc + early
@@ -36,19 +37,19 @@ def teaser_fold(X_tr, X_te, y_tr, n_estimator, seed=SEED):
     ok_te = np.isfinite(X_te).all(axis=(1, 2))
 
     if ok_tr.sum() == 0:
-        raise ValueError("No hay eventos válidos de entrenamiento.")
+        raise ValueError("No valid events on data")
 
     if len(np.unique(y_tr[ok_tr])) < 2:
-        raise ValueError("El entrenamiento no contiene ambas clases.")
+        raise ValueError("Training set does not contain both classes")
 
     if ok_te.sum() == 0:
-        raise ValueError("No hay eventos válidos de test.")
+        raise ValueError("Test set does no contain both classes")
 
     te_idx = np.where(ok_te)[0]
     X_open = X_te[te_idx].copy()
 
     clf = TEASER(
-        classification_points=CLASS_PTS,
+        classification_points=CLASS_PTS, 
         estimator=TimeSeriesForestClassifier(
             n_estimators=n_estimator,
             random_state=seed
@@ -60,7 +61,7 @@ def teaser_fold(X_tr, X_te, y_tr, n_estimator, seed=SEED):
     class1_idx = np.flatnonzero(clf.classes_ == 1)[0]
     clf.reset_state_info()
 
-    # Índices relativos al conjunto de test válido
+    # Index for valid data
     open_idx = np.arange(len(te_idx))
 
     locked_p = np.full(len(te_idx), np.nan, dtype=np.float32)
@@ -85,7 +86,7 @@ def teaser_fold(X_tr, X_te, y_tr, n_estimator, seed=SEED):
         D[te_idx[global_idx]] = s
         decided[global_idx] = True
 
-        # En el último snapshot, completar los casos restantes
+        # For last snap complete results
         if s == N_SNAPS - 1 and len(open_idx) > 0:
 
             still = ~newly
@@ -97,17 +98,15 @@ def teaser_fold(X_tr, X_te, y_tr, n_estimator, seed=SEED):
                 D[te_idx[remaining_idx]] = s
                 decided[remaining_idx] = True
 
-        # Guardar las probabilidades ya bloqueadas
+        
         P[s, te_idx[decided]] = locked_p[decided]
 
-        # Actualizar el conjunto de eventos pendientes
         if s < N_SNAPS - 1:
             X_open, open_idx, _ = clf.split_indices_and_filter(
                 X_open, open_idx, decisions
             )
 
         if len(open_idx) == 0:
-            # Mantener las probabilidades bloqueadas en snapshots futuros
             for future_s in range(s + 1, N_SNAPS):
                 P[future_s, te_idx[decided]] = locked_p[decided]
             break
@@ -118,7 +117,7 @@ def eval_metric(P, D, y_te, eligible):
 
     valid = eligible & (D >= 0)
 
-    # No permitir que se ignoren eventos elegibles sin decisión
+    # No filter undecided events
     if valid.sum() != eligible.sum():
         return 0.0
 
@@ -126,14 +125,10 @@ def eval_metric(P, D, y_te, eligible):
         return 0.0
 
     idx = np.where(valid)[0]
-
     pred = (P[D[idx], idx] >= 0.5).astype(int)
-
     acc = np.mean(pred == y_te[idx])
-
     earliness = np.mean((D[idx] + 1) / N_SNAPS)
     early = 1.0 - earliness
-
     denom = acc + early
 
     return float(2 * acc * early / denom) if denom > 0 else 0.0
@@ -141,7 +136,7 @@ def eval_metric(P, D, y_te, eligible):
 
 
 #%%
-# ── Data Loading ──────────────────────────────────────────────
+# ==== Load event and time series data ====
 ev      = np.load("events.npz")
 y       = ev["y"].astype(int)
 tool_id = ev["tool"].astype(int)
@@ -149,13 +144,11 @@ hole_id = ev["hole"].astype(int)
 n_all   = len(y)
 print(f"Eventos: {n_all}  Al:{(y==1).sum()}  CFRP:{(y==0).sum()}")
 
-# raw empieza en t*            → primeras WIN_SAMP muestras + dim canal
-raw_ev = ev["raw"][:, np.newaxis, :WIN_SAMP].astype(np.float32)  # (n_all, 1, 2000)
+# Load data for Raw & Filtered time series
+raw_ev = ev["raw"][:, np.newaxis, :WIN_SAMP].astype(np.float32)  
+iir_ev = ev["iir"][:, :, MAX_DELAY : MAX_DELAY + WIN_SAMP].astype(np.float32)
 
-# iir empieza en t*-MAX_DELAY → saltar 65 muestras para alinear con raw
-iir_ev = ev["iir"][:, :, MAX_DELAY : MAX_DELAY + WIN_SAMP].astype(np.float32)  # (n_all, 6, 2000)
-
-# ── Índices ───────────────────────────────────────────────────
+# Indexes
 idx_dev  = np.where(tool_id != TOOL_HOLD)[0]
 idx_hold = np.where(tool_id == TOOL_HOLD)[0]
 y_dev    = y[idx_dev]
@@ -169,12 +162,13 @@ inner_tr = np.where((tool_id != INNER_VAL) & (tool_id != TOOL_HOLD))[0]
 inner_te = np.where(tool_id == INNER_VAL)[0]
 
 #%%
+# ==== Grid search for Random Forest in TEASER ====
 print("=" * 60)
 print(f"GRID SEARCH  (inner val = Tool {INNER_VAL},"
       f" tr={len(inner_tr)}, te={len(inner_te)})")
 print("=" * 60)
 
-best = {}   # preproc → best n_estimators
+best = {}   
 
 for preproc, X_all in [("Raw", raw_ev), ("IIR", iir_ev)]:
     print(f"\n── {preproc} ──")
@@ -195,11 +189,11 @@ for preproc, X_all in [("Raw", raw_ev), ("IIR", iir_ev)]:
 
 
 #%%
-print("\n" + "=" * 60)
-print("LOTO + HOLDOUT con mejores hiperparámetros")
-print("=" * 60)
+# === LOTO & Holdout with best hyperparameters ====
 
-loto_arrays = {}    # acumula Raw e IIR antes de guardar
+best = {"Raw": 25, "IIR": 8}
+
+loto_arrays = {}    
 hold_arrays = {}
 
 for preproc, X_all in [("Raw", raw_ev), ("IIR", iir_ev)]:
@@ -208,7 +202,7 @@ for preproc, X_all in [("Raw", raw_ev), ("IIR", iir_ev)]:
     print(f"\n── TEASER-{preproc}  n_est={ne} ──")
     t0 = time.time()
 
-    # ── LOTO ──────────────────────────────────────────────────
+    # LOTO
     P_TE = np.full((N_SNAPS, n_all), np.nan, dtype=np.float32)
     D_TE = np.full(n_all, -1,               dtype=np.int8)
 
@@ -218,7 +212,7 @@ for preproc, X_all in [("Raw", raw_ev), ("IIR", iir_ev)]:
         print(f"  fold tool {g}  tr={len(tr)}  te={len(te)}"
               f"  eligible={eligible_te.sum()}", end="", flush=True)
 
-        P_te, D_te = teaser_fold(X_all[tr], X_all[te], y[tr], n_estimator=ne)
+        P_te, D_te = teaser_fold(X_all[tr], X_all[te], y[tr], n_estimator=ne, seed=SEED)
         P_TE[:, te] = P_te
         D_TE[te]    = D_te
 
@@ -258,3 +252,4 @@ np.savez("teaser_hold.npz",
 
 print("\nGuardado: teaser_loto.npz  +  teaser_hold.npz")
 print("Completado.")
+# %%
