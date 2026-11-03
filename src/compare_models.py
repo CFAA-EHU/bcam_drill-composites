@@ -197,7 +197,7 @@ def fig_lines(data, all_ms, truncate_hm=True):
     ms_hm    = ms[:-1]                  if truncate_hm else ms
 
     SNAP_DATA = {"acc": (all_snaps, ms), "hm": (snaps_hm, ms_hm), "cov": (all_snaps, ms)}
-    YLIMS_L   = {"acc": (40, 110),       "hm": (0, 100),           "cov": (0, 105)}
+    YLIMS_L   = {"acc": (0, 105),       "hm": (0, 100),           "cov": (0, 105)}
 
     fig, axes = plt.subplots(3, 2, figsize=(10, 8.5), sharey="row",
                              gridspec_kw={"hspace": 0.38, "wspace": 0.10})
@@ -258,6 +258,7 @@ idx_hold = np.arange(len(y_hold))
 data_dev   = compute_all(all_, KEY_DEV,  idx_dev,  y_all[idx_dev], TAU_BARS)
 data_hold  = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          TAU_BARS)
 data_lines = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          TAU_LINES)
+data_lines_2 = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          0.99)
 
 img_dir = os.path.join(os.getcwd(), 'images')
 
@@ -268,6 +269,9 @@ fig2 = fig_bars(data_hold,  EVAL_SNAPS, EVAL_MS)
 fig2.savefig(os.path.join(img_dir, "fig_holdout.svg"),  bbox_inches="tight")
 
 fig3 = fig_lines(data_lines, ALL_MS, truncate_hm=True)
-fig3.savefig(os.path.join(img_dir, "fig_model_comparison.svg"), bbox_inches="tight")
+fig3.savefig(os.path.join(img_dir, "fig_model_comparison_95.svg"), bbox_inches="tight")
+
+fig4 = fig_lines(data_lines_2, ALL_MS, truncate_hm=True)
+fig4.savefig(os.path.join(img_dir, "fig_model_comparison_99.svg"), bbox_inches="tight")
 
 plt.show()
