@@ -11,3 +11,6 @@ src/logit
 Articulo/
 *.joblib
 *.npz
+src/reports
+.Rhistory
+Findings.md

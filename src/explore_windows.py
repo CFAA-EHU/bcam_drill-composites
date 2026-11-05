@@ -2,7 +2,6 @@
 # ==== Import packages ====
 import os
 import json
-
 import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib
@@ -19,8 +18,6 @@ hole   = 110         # agujero para plot de threshold
 holes      = [0, 40, 80, 100, 140, 151]
 
 threshold = 1e6     # escala derivada para visualización
-
-#colors = ["tab:blue", "tab:orange", "tab:green", "tab:purple"]
 
 # %%
 # ==== Load data ====
@@ -46,7 +43,7 @@ deriv   = (np.diff(filt_sig[:n]) / dt) ** 2
 t_deriv = time[:-1]
 
 # ==== Plot ====
-fig, ax1 = plt.subplots(figsize=(12, 5))
+fig, ax1 = plt.subplots(figsize=(12, 6))
 ax2 = ax1.twinx()
 
 # Signal raw
@@ -57,17 +54,17 @@ ax1.plot(time[:n], raw_sig[:n],
 ax1.plot(time[:n], filt_sig[:n], color='red', linewidth=1.5, label='Filtered')
 
 # Derivative
-ax2.plot(t_deriv, deriv, color='black', linewidth=1.2, label=r'$(d\,\mathrm{Filtered})^2$')
+ax2.plot(t_deriv, deriv, color='green', linewidth=1.2, label=r'$(d\,\mathrm{Filtered})^2$')
 ax2.axhline(threshold,color='blue', linestyle='--', linewidth=1.4,label='Threshold')
 
 # Midpoint from stable zone
 ax1.axvline(x = 2.8, color='gray', linestyle='--', linewidth=1.5, label='Midpoint Stable zone')
 
 # Markers 
-ax2.plot(2.225, 1.7e6, '*', markersize=14, color='gold',
+ax2.plot(2.225, 1.7e6, '^', markersize=8, color='gold',
          markeredgecolor='black', markeredgewidth=0.5, zorder=10)
 
-ax2.plot(3.275, 2.8e6, '*', markersize=14, color='gold',
+ax2.plot(3.275, 2.8e6, '^', markersize=8, color='gold',
          markeredgecolor='black', markeredgewidth=0.5, zorder=10)
 
 
@@ -90,7 +87,6 @@ plt.savefig(os.path.join(img_dir, 'derivative.svg'), dpi=300, bbox_inches='tight
 plt.show()
 
 
-# %%
 #%%
 # ==== Config ====
 TOOL      = 5
@@ -99,9 +95,9 @@ N_SNAPS   = 20
 SNAP_SAMP = 100
 
 C_SIG  = "#046AF0"
-C_B1   = "#EB720F"
-C_B2   = "#EB720F"
-C_BLUE = "#EB720F"
+C_B1   = "#009E73"   # 
+C_B2   = "#E69F00"   #   
+C_BLUE = "#009E73"   # 
 
 # ==== Contact points ====
 with open("contact_points.json") as f:

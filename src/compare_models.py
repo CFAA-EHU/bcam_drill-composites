@@ -2,12 +2,25 @@
 # === Imports ===
 import os
 import numpy as np
+import pandas as pd
+
 import matplotlib.pyplot as plt
 import matplotlib.patches as mpatches
 from matplotlib.lines import Line2D
+
+from sklearn.metrics import roc_auc_score
 import plot_format  # noqa: F401
 
-# === Constants ===
+# === Data ====
+
+all_     = dict(np.load("probs_all.npz"))
+idx_dev  = all_["idx_dev"].astype(int)
+y_all    = all_["y"].astype(int)
+y_hold   = all_["y_hold"].astype(int)
+idx_hold = np.arange(len(y_hold))
+
+
+# === Constants % Setup ===
 
 N_SNAPS    = 20
 EVAL_SNAPS = [4, 9, 14, 19]
@@ -247,14 +260,88 @@ def fig_lines(data, all_ms, truncate_hm=True):
     fig.tight_layout(rect=[0, 0.06, 1, 1])
     return fig
 
+
+TAUS_TABLE  = [0.90, 0.95, 0.99]
+SNAPS_TABLE = [0, 1, 2, 3, 4, 5]
+MS_TABLE    = [10, 20, 40, 60, 80, 100]
+
+
+def auc_at_snap(P_snap, y, D, s):
+    mask = D <= s
+    if mask.sum() < 2:
+        return np.nan
+    p_cls, y_cls = P_snap[mask], y[mask]
+    v = np.isfinite(p_cls)
+    if len(np.unique(y_cls[v])) < 2:
+        return np.nan
+    try:
+        return roc_auc_score(y_cls[v], p_cls[v]) * 100
+    except Exception:
+        return np.nan
+
+
+def compute_table(all_, key_list, idx, y, taus, snaps, ms_list):
+    n, rows = len(idx), []
+    for model, repr_, k_P, k_lo, k_hi, k_D in key_list:
+        if k_P not in all_:
+            continue
+        P      = extract(all_, k_P, idx, n)
+        has_ci = k_lo is not None and k_lo in all_
+        Plo    = extract(all_, k_lo, idx, n) if has_ci else None
+        Phi    = extract(all_, k_hi, idx, n) if has_ci else None
+        is_te  = k_D is not None and k_D in all_
+        D_te   = extract(all_, k_D, idx, n).astype(int) if is_te else None
+
+        for s, ms in zip(snaps, ms_list):
+            row = {"Model": model, "Repr": repr_, "ms": ms}
+            for tau in taus:
+                D = D_te if is_te else first_decision(P, tau)
+
+                acc_v        = acc_point(P[s], y, D, s)
+                a_lo, a_hi   = (acc_bounds(P[s], Plo[s], Phi[s], y, D, s)
+                                if has_ci else (np.nan, np.nan))
+                auc_v        = auc_at_snap(P[s], y, D, s)
+                cov_v        = (D <= s).mean() * 100
+                hm_v         = hm(acc_v, s)
+                hm_lo_v      = hm(a_lo,  s)
+                hm_hi_v      = hm(a_hi,  s)
+
+                def pct(x): return x * 100 if not np.isnan(x) else np.nan
+
+                row[f"t{tau}_acc"] = (pct(acc_v), pct(a_lo), pct(a_hi))
+                row[f"t{tau}_auc"] = auc_v
+                row[f"t{tau}_hm"]  = (pct(hm_v), pct(hm_lo_v), pct(hm_hi_v))
+                row[f"t{tau}_cov"] = cov_v
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def fmt_ci(triple):
+    v, lo, hi = triple
+    if np.isnan(v):
+        return "---"
+    if np.isnan(lo) or np.isnan(hi):
+        return f"{v:.1f}"
+    half = max(v - lo, hi - v)
+    return rf"{v:.1f}$_{{\pm{half:.1f}}}$"
+
+
+def df_to_latex(df, taus=TAUS_TABLE):
+    lines = []
+    for _, r in df.iterrows():
+        cells = [r["Model"], r["Repr"], str(int(r["ms"]))]
+        for tau in taus:
+            cells += [
+                fmt_ci(r[f"t{tau}_acc"]),
+                f"{r[f't{tau}_auc']:.1f}" if not np.isnan(r[f"t{tau}_auc"]) else "---",
+                fmt_ci(r[f"t{tau}_hm"]),
+                f"{r[f't{tau}_cov']:.0f}",
+            ]
+        lines.append(" & ".join(cells) + r" \\")
+    return "\n".join(lines)
+
+
 # ==== Make figures ====
-
-all_     = dict(np.load("probs_all.npz"))
-idx_dev  = all_["idx_dev"].astype(int)
-y_all    = all_["y"].astype(int)
-y_hold   = all_["y_hold"].astype(int)
-idx_hold = np.arange(len(y_hold))
-
 data_dev   = compute_all(all_, KEY_DEV,  idx_dev,  y_all[idx_dev], TAU_BARS)
 data_hold  = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          TAU_BARS)
 data_lines = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          TAU_LINES)
@@ -263,15 +350,27 @@ data_lines_2 = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          0.99)
 img_dir = os.path.join(os.getcwd(), 'images')
 
 fig1 = fig_bars(data_dev,   EVAL_SNAPS, EVAL_MS)
-fig1.savefig(os.path.join(img_dir, "fig_development.svg"),   bbox_inches="tight")
+#fig1.savefig(os.path.join(img_dir, "fig_development.svg"),   bbox_inches="tight")
 
 fig2 = fig_bars(data_hold,  EVAL_SNAPS, EVAL_MS)
-fig2.savefig(os.path.join(img_dir, "fig_holdout.svg"),  bbox_inches="tight")
+#fig2.savefig(os.path.join(img_dir, "fig_holdout.svg"),  bbox_inches="tight")
 
 fig3 = fig_lines(data_lines, ALL_MS, truncate_hm=True)
-fig3.savefig(os.path.join(img_dir, "fig_model_comparison_95.svg"), bbox_inches="tight")
+#fig3.savefig(os.path.join(img_dir, "fig_model_comparison_95.svg"), bbox_inches="tight")
 
 fig4 = fig_lines(data_lines_2, ALL_MS, truncate_hm=True)
-fig4.savefig(os.path.join(img_dir, "fig_model_comparison_99.svg"), bbox_inches="tight")
+#fig4.savefig(os.path.join(img_dir, "fig_model_comparison_99.svg"), bbox_inches="tight")
 
 plt.show()
+
+#%%
+# ==== Threshold comparison ====
+df_table = compute_table(all_, KEY_HOLD, idx_hold, y_hold,
+                         TAUS_TABLE, SNAPS_TABLE, MS_TABLE)
+df_table = df_table.sort_values(["Model", "Repr", "ms"])
+df_table
+
+#print(df_table.to_string())
+#print()
+#print(df_to_latex(df_table))
+# %%
