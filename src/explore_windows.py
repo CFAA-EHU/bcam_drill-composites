@@ -32,7 +32,7 @@ features  = helper.get_features({tool: data}, dt)[tool]  # (n_holes, 6, n_time)
 # %%
 # === Cut point selection ====
 # Signal from selected hole
-raw_sig  = data[hole]                                            
+raw_sig  = data[hole, helper.max_delay_:]                                        
 filt_sig = features[hole, 0, :]                                  
 
 n = min(len(raw_sig), len(filt_sig))
@@ -83,9 +83,8 @@ ax1.legend(lines1 + lines2, labels1 + labels2, loc='upper left', ncol=2)
 
 plt.tight_layout()
 img_dir = os.path.join(os.getcwd(), 'images')
-plt.savefig(os.path.join(img_dir, 'derivative.svg'), dpi=300, bbox_inches='tight')
+plt.savefig(os.path.join(img_dir, 'derivative.svg'), bbox_inches='tight')
 plt.show()
-
 
 #%%
 # ==== Config ====
@@ -184,9 +183,8 @@ ax_zoom.set_xlabel("Time (ms)", size=8)
 
 
 # ==== Save ====
-import os
 img_dir = os.path.join(os.getcwd(), 'images')
 os.makedirs(img_dir, exist_ok=True)
-plt.savefig(os.path.join(img_dir, f"snapshots.svg"), dpi=300, bbox_inches='tight')
+plt.savefig(os.path.join(img_dir, f"snapshots.svg"), bbox_inches='tight')
 plt.show()
 # %%

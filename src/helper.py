@@ -32,7 +32,8 @@ def get_files(sensor:str, tool:int, col:int = None):
 
 def clean_data(
         files : str|list[str],
-        features: list[str]
+        features: list[str],
+        return_meta: bool = False
     ):
     if isinstance(files, str):
         files = [files]
@@ -52,23 +53,35 @@ def clean_data(
     ns = df.loc[(df['t']>Ii[0]) & (df['t']<Ii[1])].shape[0]
 
     data = []
+    meta = []                                   # una sola vez, para todos los archivos
     for f in files:
         df = pd.read_csv(
             os.path.join(folder, f))
         df = df[['t'] + features]
         segs_f = segs[f]
+        m = ptrn.match(f)                       # metadatos del nombre del archivo
 
         holes = []
-        for ti in segs_f['init_times']:
+        for j, ti in enumerate(segs_f['init_times']):
             seg = df.loc[df['t']>ti, features].values[:ns]
+            if len(seg) != ns:
+                raise ValueError(
+                    f'{f}: segmento {j} tiene {len(seg)} muestras, se esperaban {ns}')
             holes.append(seg)
+            meta.append({'file': f,
+                         'tool': int(m.group('tool')),
+                         'plate': int(m.group('p')),
+                         'row': int(m.group('col')),
+                         'hole_in_row': j,
+                         't_init': ti})
         holes = np.array(holes)
         data.append(holes)
     data = np.concatenate(data, axis=0)
 
     data = np.transpose(data, (0, 2, 1))
 
-  
+    if return_meta:
+        return data, dt, pd.DataFrame(meta)
     return data, dt
 
 
@@ -88,11 +101,14 @@ delays_ = [
     168 // (5*4), # 300 Hz
     84 // (5*4), # 600 Hz
 ]
+
+max_delay_ = max(delays_) 
+
 def get_features(
         data:dict[int, np.ndarray],
         dt:float
     ):
-    max_delay = max(delays_)
+    max_delay = max_delay_
 
     features_tools = {}
     for tool, data_tool in data.items():
@@ -118,6 +134,10 @@ def get_features(
         features_tools[tool] = features
     
     return features_tools
+
+def align_raw(data: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
+    return {tool: d[..., max_delay_:] for tool, d in data.items()}
+
 
 
 entry_material_ = {2: 'c', 3: 'a', 4: 'a', 5: 'c'}

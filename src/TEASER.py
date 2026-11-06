@@ -3,20 +3,19 @@ import time
 import numpy as np
 from aeon.classification.early_classification import TEASER
 from aeon.classification.interval_based import TimeSeriesForestClassifier
+from sklearn.model_selection import GroupKFold
 
 # ==== Load data ====
 
-TOOLS     = [2, 3, 4, 5]
-TOOLS_DEV = [2, 3]
-TOOL_HOLD = 5
-SNAP_SAMP = 100
-N_SNAPS   = 20
-WIN_SAMP  = N_SNAPS * SNAP_SAMP
-CLASS_PTS = [(s + 1) * SNAP_SAMP for s in range(N_SNAPS)]
-SEED      = 42
-GRID_N_EST  = GRID_N_EST = [3, 5, 8, 12, 25]
-INNER_VAL   = TOOLS[2]    # Tool 4 for internal CV
-MAX_DELAY = 65
+TOOLS       = [2, 3, 4, 5]
+SNAP_SAMP   = 100
+N_SNAPS     = 20
+WIN_SAMP    = N_SNAPS * SNAP_SAMP
+CLASS_PTS   = [(s + 1) * SNAP_SAMP for s in range(N_SNAPS)]
+SEED        = 42
+GRID_N_EST  = [25, 50, 100]   # ampliar si el máximo resulta elegido en la mayoría de folds
+N_INNER     = 3               # folds internos agrupados por fila
+RUN_HOLDOUT = False           # mismo interruptor que en ETSC.py
 
 #%%
 # ==== Functions ====
@@ -133,123 +132,75 @@ def eval_metric(P, D, y_te, eligible):
 
     return float(2 * acc * early / denom) if denom > 0 else 0.0
 
-
-
-#%%
-# ==== Load event and time series data ====
-ev      = np.load("events.npz")
-y       = ev["y"].astype(int)
-tool_id = ev["tool"].astype(int)
-hole_id = ev["hole"].astype(int)
-n_all   = len(y)
-print(f"Eventos: {n_all}  Al:{(y==1).sum()}  CFRP:{(y==0).sum()}")
-
-# Load data for Raw & Filtered time series
-raw_ev = ev["raw"][:, np.newaxis, :WIN_SAMP].astype(np.float32)  
-iir_ev = ev["iir"][:, :, MAX_DELAY : MAX_DELAY + WIN_SAMP].astype(np.float32)
-
-# Indexes
-idx_dev  = np.where(tool_id != TOOL_HOLD)[0]
-idx_hold = np.where(tool_id == TOOL_HOLD)[0]
-y_dev    = y[idx_dev]
-
-loto = {g: {
-    "tr": np.where((tool_id != g) & (tool_id != TOOL_HOLD))[0],
-    "te": np.where(tool_id == g)[0],
-} for g in TOOLS_DEV}
-
-inner_tr = np.where((tool_id != INNER_VAL) & (tool_id != TOOL_HOLD))[0]
-inner_te = np.where(tool_id == INNER_VAL)[0]
+def select_n_est(X, tr, groups, grid, n_splits=N_INNER):
+    splits = list(GroupKFold(n_splits=n_splits).split(tr, groups=groups[tr]))
+    scores = {}
+    for ne in grid:
+        sc = []
+        for itr, iva in splits:
+            a, b     = tr[itr], tr[iva]
+            P_v, D_v = teaser_fold(X[a], X[b], y[a], n_estimator=ne)
+            eligible = np.isfinite(X[b]).all(axis=(1, 2))
+            sc.append(eval_metric(P_v, D_v, y[b], eligible))
+        scores[ne] = float(np.mean(sc))
+    return max(scores, key=scores.get), scores
 
 #%%
-# ==== Grid search for Random Forest in TEASER ====
-print("=" * 60)
-print(f"GRID SEARCH  (inner val = Tool {INNER_VAL},"
-      f" tr={len(inner_tr)}, te={len(inner_te)})")
-print("=" * 60)
+# ==== Load events ====
+ev       = np.load("events.npz")
+y        = ev["y"].astype(int)
+tool_id  = ev["tool"].astype(int)
+hole_id  = ev["hole"].astype(int)
+row_pos  = ev["row_pos"].astype(int)
+reserved = ev["reserved"].astype(bool)
+n_all    = len(y)
+print(f"Eventos: {n_all}  Al:{(y==1).sum()}  CFRP:{(y==0).sum()}  reservados:{reserved.sum()}")
 
-best = {}   
+raw_ev = ev["raw"][:, np.newaxis, :WIN_SAMP].astype(np.float32)
+iir_ev = ev["iir"][:, :, :WIN_SAMP].astype(np.float32)
+assert raw_ev.shape[-1] == WIN_SAMP and iir_ev.shape[-1] == WIN_SAMP, \
+    "events.npz no tiene ventanas de 2000 muestras: vuelve a ejecutar ETSC.py con N_SNAPS = 20"
 
-for preproc, X_all in [("Raw", raw_ev), ("IIR", iir_ev)]:
-    print(f"\n── {preproc} ──")
-    best_ne, best_sc = None, -1.0
-    for ne in GRID_N_EST:
-        t0 = time.time()
-        P_v, D_v = teaser_fold(X_all[inner_tr], X_all[inner_te],
-                                y[inner_tr], n_estimator=ne)
-        
-        eligible_inner = np.isfinite(X_all[inner_te]).all(axis=(1, 2))
-        sc = eval_metric(P_v, D_v, y[inner_te], eligible_inner)
-        dt = time.time() - t0
-        print(f"  n_est={ne:4d}  mean_HM={sc:.4f}  ({dt:.1f}s)")
-        if sc > best_sc:
-            best_sc, best_ne = sc, ne
-    print(f"  → MEJOR n_est={best_ne}  mean_HM={best_sc:.4f}")
-    best[preproc] = best_ne
-
+# ==== LOTO-4 sobre filas no reservadas (mismos folds que ETSC.py) ====
+dev = ~reserved
+folds = {g: {"tr":   np.where(dev & (tool_id != g))[0],
+             "te":   np.where(dev & (tool_id == g))[0],
+             "hold": np.where(reserved & (tool_id == g))[0]}
+         for g in TOOLS}
 
 #%%
-# === LOTO & Holdout with best hyperparameters ====
-
-best = {"Raw": 25, "IIR": 8}
-
-loto_arrays = {}    
-hold_arrays = {}
-
-for preproc, X_all in [("Raw", raw_ev), ("IIR", iir_ev)]:
-    ne     = best[preproc]
-    suffix = "" if preproc == "Raw" else "_IRR"
-    print(f"\n── TEASER-{preproc}  n_est={ne} ──")
+# ==== LOTO-4 con selección interna de n_estimators ====
+results = {}
+for rep, X_all in [("raw", raw_ev), ("iir", iir_ev)]:
+    name    = f"teaser_{rep}"
+    P_TE    = np.full((N_SNAPS, n_all), np.nan, dtype=np.float32)
+    D_TE    = np.full(n_all, -1, dtype=np.int8)
+    best_ne = {}
+    print(f"\n── {name} ──")
     t0 = time.time()
 
-    # LOTO
-    P_TE = np.full((N_SNAPS, n_all), np.nan, dtype=np.float32)
-    D_TE = np.full(n_all, -1,               dtype=np.int8)
+    for g in TOOLS:
+        tr = folds[g]["tr"]
+        te = folds[g]["te"]
+        if RUN_HOLDOUT:
+            te = np.concatenate([te, folds[g]["hold"]])
 
-    for g in TOOLS_DEV:
-        tr, te      = loto[g]["tr"], loto[g]["te"]
-        eligible_te = np.isfinite(X_all[te]).all(axis=(1, 2))
-        print(f"  fold tool {g}  tr={len(tr)}  te={len(te)}"
-              f"  eligible={eligible_te.sum()}", end="", flush=True)
+        ne, sc     = select_n_est(X_all, tr, row_pos, GRID_N_EST)
+        best_ne[g] = ne
 
         P_te, D_te = teaser_fold(X_all[tr], X_all[te], y[tr], n_estimator=ne, seed=SEED)
         P_TE[:, te] = P_te
         D_TE[te]    = D_te
+        print(f"  fold tool {g}  n_est={ne}  HM interna={sc}  ({time.time()-t0:.1f}s)")
 
-        decided_te = (D_te >= 0)[eligible_te]
-        print(f"  decided={decided_te.sum()}/{eligible_te.sum()}"
-              f"  ({time.time()-t0:.1f}s)")
+    results[f"{name}_mean"]  = P_TE
+    results[f"{name}_D"]     = D_TE
+    results[f"{name}_n_est"] = np.array([best_ne[g] for g in TOOLS], dtype=np.int32)
 
-    # ── Holdout ───────────────────────────────────────────────
-    eligible_hold = np.isfinite(X_all[idx_hold]).all(axis=(1, 2))
-    print(f"  holdout  tr={len(idx_dev)}  te={len(idx_hold)}"
-          f"  eligible={eligible_hold.sum()}", end="", flush=True)
-
-    P_hold, D_hold = teaser_fold(X_all[idx_dev], X_all[idx_hold],
-                                  y_dev, n_estimator=ne)
-
-    decided_hold = (D_hold >= 0)[eligible_hold]
-    print(f"  decided={decided_hold.sum()}/{eligible_hold.sum()}"
-          f"  ({time.time()-t0:.1f}s)")
-
-    # ── Acumular ──────────────────────────────────────────────
-    loto_arrays[f"P_TE{suffix}"]   = P_TE
-    loto_arrays[f"D_TE{suffix}"]   = D_TE
-    loto_arrays[f"n_est{suffix}"]  = np.int32(ne)
-
-    hold_arrays[f"P_TE{suffix}_h"] = P_hold
-    hold_arrays[f"D_TE{suffix}_h"] = D_hold
-    hold_arrays[f"n_est{suffix}"]  = np.int32(ne)
-
-# ── Guardar (2 archivos) ───────────────────────────────────────
-np.savez("teaser_dev.npz",
-         **loto_arrays,
-         y=y, idx_dev=idx_dev, idx_hold=idx_hold)
-
-np.savez("teaser_hold.npz",
-         **hold_arrays,
-         y=y, idx_hold=idx_hold)
-
-print("\nGuardado: teaser_loto.npz  +  teaser_hold.npz")
-print("Completado.")
-# %%
+#%%
+# ==== Guardado ====
+out = "teaser_final.npz" if RUN_HOLDOUT else "teaser_loto4.npz"
+np.savez(out, **results,
+         y=y.astype(np.int8), tool=tool_id, hole=hole_id,
+         row_pos=row_pos, reserved=reserved, tools_order=np.array(TOOLS))
+print(f"\nGuardado: {out}")
