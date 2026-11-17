@@ -24,23 +24,26 @@ mpl.rcParams.update({
     "axes.labelsize": 10,
     "axes.titlesize": 10,
     "axes.linewidth": 1.0,
+    "axes.titlesize":  12,
+    
 
     # -------------------------
     # TICKS
     # -------------------------
-    "xtick.labelsize": 9,
-    "ytick.labelsize": 9,
+    "xtick.labelsize": 10,
+    "ytick.labelsize": 10,
     "xtick.direction": "in",
-    
     "ytick.direction": "in",
     "xtick.major.size": 4,
     "ytick.major.size": 4,
+
 
     # -------------------------
     # LEGEND
     # -------------------------
     "legend.fontsize": 9,
     "legend.frameon": True,
+    
 
     # -------------------------
     # LINES / MARKERS

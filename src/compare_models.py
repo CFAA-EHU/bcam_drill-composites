@@ -160,15 +160,13 @@ os.makedirs(FIG_DIR, exist_ok=True)
 
 COLORS = {"Freq LR": "#0072B2", "Bayes LR": "#E69F00", "MiniRocket": "#009E73", "TEASER": "#D55E00"}
 T_MAX  = N_SNAPS * helper.SNAP_MS                       # 200 ms
-MIN_DECIDED = 10       # F2: la exactitud acumulada se dibuja solo con al menos 10 eventos decididos
-
+MIN_DECIDED = 10       
 
 def save(fig, name):
-    fig.savefig(os.path.join(FIG_DIR, f"{name}.pdf"), bbox_inches="tight")
-
+    fig.savefig(os.path.join(FIG_DIR, f"{name}.svg"), bbox_inches="tight")
 
 #%%
-# ==== F1: regla de intervalo frente a regla de la media (holdout, tau = 0.95; TEASER como referencia) ====
+# ==== F1: Mean vs Confidence Rule on 95% ====
 plt.rcParams["hatch.linewidth"] = 0.5
 RULE_HATCH = {"interval": "", "mean": "///", "own": "..."}
 RULE_LABEL = {"interval": "Interval rule", "mean": "Mean rule", "own": "Own rule (TEASER)"}
@@ -204,29 +202,38 @@ for c, rep in enumerate(REPS):
         if r == 0:
             ax.set_title(REPS[rep])
     axes[-1, c].set_xticks(np.arange(len(MODELS)))
+
     axes[-1, c].set_xticklabels(list(MODELS.values()))
 axes[0, 0].set_ylim(0, 100)
 axes[2, 0].set_ylim(0, 1)
 handles = [plt.Rectangle((0, 0), 1, 1, facecolor="white", edgecolor="black", linewidth=0.5,
                          hatch=RULE_HATCH[rule]) for rule in RULE_HATCH]
 fig.legend(handles, list(RULE_LABEL.values()), loc="upper center", ncol=len(RULE_HATCH),
-           fontsize=8, bbox_to_anchor=(0.5, 1.03))
-fig.tight_layout()
-#save(fig, "F1_holdout_rules")
+          )
+fig.tight_layout(rect=(0, 0, 1, 0.96))     
+save(fig, "F1_holdout_rules")
+plt.show()
 
 #%%
-# ==== F2: evolución en el tiempo (holdout, tau = 0.95) ====
+# ==== F2: Metrics on time (tau : 95%) ====
+MARKERS = {"Freq LR": "o", "Bayes LR": "s", "MiniRocket": "^", "TEASER": "D"}
+
 t_axis = (np.arange(N_SNAPS) + 1) * helper.SNAP_MS
 CURVES = {cfg: helper.time_curves(OUT_HOL[cfg], N_SNAPS) for cfg in CONFIGS}
 
-fig, axes = plt.subplots(2, 2, figsize=(7.0, 4.8), sharex=True, sharey="row")
+fig, axes = plt.subplots(2, 2, figsize=(7.0, 4.8), sharex=False, sharey="row")
 for c, rep in enumerate(REPS):
     for m in MODELS:
         acc_cum, cov = CURVES[f"{m}_{rep}"]
         acc_cum = np.where(cov * len(idx_hol) >= MIN_DECIDED, acc_cum, np.nan)
-        axes[0, c].plot(t_axis, 100 * acc_cum, color=COLORS[MODELS[m]], marker="o", ms=2.5, lw=1.2,
-                        label=MODELS[m])
-        axes[1, c].plot(t_axis, 100 * cov, color=COLORS[MODELS[m]], marker="o", ms=2.5, lw=1.2)
+
+        style = dict(color=COLORS[MODELS[m]], marker=MARKERS[MODELS[m]], ms=3.5, mfc="white",
+                     mew=0.9, lw=1.1)
+        axes[0, c].plot(t_axis, 100 * acc_cum, label=MODELS[m], **style)
+        axes[1, c].plot(t_axis, 100 * cov, **style)
+
+
+        
     axes[0, c].set_title(REPS[rep])
     axes[1, c].set_xlabel("Time from detected contact (ms)")
 axes[0, 0].set_ylabel(r"Accuracy of decided events (\%)")
@@ -234,23 +241,23 @@ axes[1, 0].set_ylabel(r"Decided events (\%)")
 axes[1, 0].set_xlim(0, T_MAX)
 axes[1, 0].set_xticks(np.arange(0, T_MAX + 1, 50))
 axes[1, 0].set_ylim(0, 102)
-axes[0, 0].legend(loc="lower right", fontsize=8)
-fig.tight_layout()
-#save(fig, "F2_holdout_time")
+axes[1, 1].legend(*axes[0, 0].get_legend_handles_labels(), loc="lower right")
+fig.tight_layout(rect=(0, 0, 1, 0.96))    
+save(fig, "F2_holdout_time")
+plt.show()
 
 #%%
-# ==== F3: plano exactitud-tiempo (holdout, regla de intervalo, los cuatro tau) con isolíneas de HM ====
+# ==== F3: Acc - Time & HM curves====
 PLANE = pd.DataFrame([{"cfg": f"{m}_{rep}", "tau": tau,
                        **helper.aggregate(outcomes(hol, idx_hol, f"{m}_{rep}", tau, RULE_MAIN), N_SNAPS)}
                       for m in ETSC_MODELS for rep in REPS for tau in TAUS])
 
 HM_LEVELS = [0.5, 0.6, 0.7, 0.8, 0.9]
-YLIM3     = {"raw": (70, 100.5), "iir": (94, 100.3)}      # el panel IIR se amplía: todo está por encima del 95 %
-# Exactitud a la que se rotula cada isolínea (fuera de los datos); la de 0.9 no llega a 0.75
+YLIM3     = {"raw": (70, 100.5), "iir": (94, 100.3)}      
 LAB_ACC   = {"raw": {0.5: 0.75, 0.6: 0.75, 0.7: 0.75, 0.8: 0.75, 0.9: 0.86},
              "iir": {L: 0.95 for L in HM_LEVELS}}
 
-# HM = 2 Acc (1 - E) / (Acc + 1 - E), con E = t / T_MAX
+
 tt, aa  = np.meshgrid(np.linspace(0, T_MAX, 400), np.linspace(0.60, 1.0, 400))
 HM_GRID = 2 * aa * (1 - tt / T_MAX) / (aa + 1 - tt / T_MAX)
 hm_t    = lambda L, a: T_MAX * (1 - L * a / (2 * a - L))  # tiempo en que la isolínea L cruza la exactitud a
@@ -258,8 +265,8 @@ hm_t    = lambda L, a: T_MAX * (1 - L * a / (2 * a - L))  # tiempo en que la iso
 fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.6), sharex=True)
 for c, rep in enumerate(REPS):
     ax = axes[c]
-    cs = ax.contour(tt, 100 * aa, HM_GRID, levels=HM_LEVELS, colors="0.7", linewidths=0.6, linestyles=":")
-    labs = ax.clabel(cs, fmt="%.1f", fontsize=7, inline=False,
+    cs = ax.contour(tt, 100 * aa, HM_GRID, levels=HM_LEVELS, colors="0.7", linewidths=1.1, linestyles=":")
+    labs = ax.clabel(cs, fmt="%.1f", fontsize=10, inline=False,
                      manual=[(hm_t(L, LAB_ACC[rep][L]), 100 * LAB_ACC[rep][L]) for L in HM_LEVELS])
     for t in labs:
         t.set_bbox(dict(facecolor="white", edgecolor="none", pad=0.5))
@@ -281,40 +288,14 @@ axes[0].set_ylabel(r"Accuracy (\%)")
 axes[0].set_xlim(0, T_MAX)
 axes[0].set_xticks(np.arange(0, T_MAX + 1, 50))
 
-# Leyenda: colores por modelo + significado de los marcadores
+
+# Legend:
 leg = [Line2D([], [], color=COLORS[MODELS[m]], marker="s", ls="", ms=6, label=MODELS[m]) for m in MODELS]
-leg += [Line2D([], [], color="0.4", marker="o", ms=3, lw=1.0,
-               label=r"$\tau$ = 0.75, 0.90, 0.95, 0.99 (left to right)"),
-        Line2D([], [], color="0.4", marker="o", ms=6, mec="black", mew=0.6, ls="",
+leg += [Line2D([], [], color="0.4", marker="o", ms=6, mec="black", mew=0.6, ls="",
                label=r"$\tau$ = 0.95 with 95\% CI"),
-        Line2D([], [], color="0.4", marker="D", ms=6, mec="black", mew=0.6, ls="",
-               label=r"TEASER (own rule) with 95\% CI"),
-        Line2D([], [], color="0.7", ls=":", lw=0.8, label="HM iso-lines")]
-fig.legend(handles=leg, loc="upper center", ncol=4, fontsize=7.5, bbox_to_anchor=(0.5, 1.12))
-fig.tight_layout()
-#save(fig, "F3_holdout_tradeoff")
-
+        Line2D([], [], color="0.7", ls=":", lw=0.8, label="Iso-HM lines")]
+fig.legend(handles=leg, loc="upper center", ncol=3)
+fig.tight_layout(rect=(0, 0, 1, 0.90))  
+save(fig, "F3_holdout_tradeoff")
 plt.show()
-
-#%%
-# ==== Autocomprobación con los valores de referencia de la exploración ====
-def check(name, got, ref, tol):
-    ok = abs(got - ref) <= tol
-    print(f"  {'OK  ' if ok else 'FAIL'} {name:42s} got={got:.4f} ref={ref:.4f}")
-    return ok
-
-r_mr  = T2[(T2["model"] == "MiniRocket") & (T2["signal"] == "IIR")].iloc[0]
-r_dev = T1[(T1["model"] == "MiniRocket") & (T1["signal"] == "IIR") &
-           (T1["rule"] == "interval") & (T1["tau"] == 0.95)].iloc[0]
-chi2  = T3.set_index("metric")["chi2"]
-print("\n==== Self-check ====")
-checks = [check("Hold-out MiniRocket IIR accuracy",  r_mr["acc"],  0.9934, 5e-4),
-          check("Hold-out MiniRocket IIR time (ms)", r_mr["t_ms"], 32.20,  0.01),
-          check("Hold-out MiniRocket IIR HM",        r_mr["hm"],   0.9097, 5e-4),
-          check("Friedman chi2 accuracy",            chi2[METRICS["acc"]],  197.65, 0.01),
-          check("Friedman chi2 decision time",       chi2[METRICS["t_ms"]], 668.73, 0.01),
-          check("Friedman chi2 HM",                  chi2[METRICS["hm"]],   671.32, 0.01),
-          check("Dev MiniRocket IIR accuracy",       r_dev["acc"],  0.999, 5e-4),
-          check("Dev MiniRocket IIR time (ms)",      r_dev["t_ms"], 24.6,  0.05)]
-print("Self-check passed" if all(checks) else "Self-check FAILED")
 

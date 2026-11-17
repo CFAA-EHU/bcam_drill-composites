@@ -43,7 +43,7 @@ deriv   = (np.diff(filt_sig[:n]) / dt) ** 2
 t_deriv = time[:-1]
 
 # ==== Plot ====
-fig, ax1 = plt.subplots(figsize=(12, 6))
+fig, ax1 = plt.subplots(figsize=(7.0, 3.5))
 ax2 = ax1.twinx()
 
 # Signal raw
@@ -119,7 +119,7 @@ t_s2    = t_star2 / 1000
 
 # ==== Figure ====
 fig, (ax_main, ax_zoom) = plt.subplots(
-    1, 2, figsize=(12, 6), dpi=400,
+    1, 2, figsize=(7, 3.5), dpi=400,
     gridspec_kw={"width_ratios": [2, 1]},
     sharey=False
 )
@@ -154,8 +154,8 @@ ax_main.set_xlim(t_min_s, t_max_s)
 ax_main.spines["top"].set_visible(False)
 ax_main.spines["right"].set_visible(False)
 ax_main.tick_params(labelsize=8)
-ax_main.set_xlabel("Time (s)", size=8)
-ax_main.set_ylabel("Force Signal $F_z$", size=8)
+ax_main.set_xlabel("Time (s)")
+ax_main.set_ylabel("Force Signal $F_z$")
 
 # ==== Panel 2: zoom on event 1 in milliseconds ====
 WIN_SAMP = 3 * SNAP_SAMP
@@ -178,8 +178,8 @@ ax_zoom.set_xlim(0, 3 * SNAP_MS)
 ax_zoom.spines["top"].set_visible(False)
 ax_zoom.spines["right"].set_visible(False)
 ax_zoom.tick_params(labelsize=8)
-ax_zoom.set_ylabel("Force Signal $F_z$", size=8)
-ax_zoom.set_xlabel("Time (ms)", size=8)
+ax_zoom.set_ylabel("Force Signal $F_z$")
+ax_zoom.set_xlabel("Time (ms)")
 
 
 # ==== Save ====
