@@ -1,376 +1,320 @@
 #%%
-# === Imports ===
+# ==== Imports ====
 import os
 import numpy as np
 import pandas as pd
-
 import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
 from matplotlib.lines import Line2D
 
-from sklearn.metrics import roc_auc_score
-import plot_format  # noqa: F401
+import helper
+import plot_format
 
-# === Data ====
+pd.set_option("display.width", 200)
+pd.set_option("display.max_columns", 20)
 
-all_     = dict(np.load("probs_all.npz"))
-idx_dev  = all_["idx_dev"].astype(int)
-y_all    = all_["y"].astype(int)
-y_hold   = all_["y_hold"].astype(int)
-idx_hold = np.arange(len(y_hold))
+#%%
+# ==== Settings ====
+
+N_SNAPS   = 20
+TAUS      = [0.75, 0.90, 0.95, 0.99]
+TAU_MAIN  = 0.95                # baseline confidence for classification 
+RULE_MAIN = "interval"          # classification rule
+RULES     = ("interval", "mean")
+V         = 2                   # persistence for the stop rule (number of consecutive snaps)
+N_BOOT    = 2000                # bootstrap replicas per hole for the IC
+SEED      = 0
+
+MODELS      = {"freq": "Freq LR", "bayes": "Bayes LR", "mrocket": "MiniRocket", "teaser": "TEASER"}
+REPS        = {"raw": "Raw", "iir": "IIR"}
+ETSC_MODELS = ("freq", "bayes", "mrocket")
+CONFIGS     = [f"{m}_{r}" for m in MODELS for r in REPS]      # model configurations
+
+#%%
+# ==== Load Results Data ====
+META_KEYS = ("y", "tool", "hole", "ev", "row_pos", "reserved")
+
+def load_results(path, use_reserved):
+    r   = dict(np.load(path))
+    res = r["reserved"].astype(bool)
+    sel = res if use_reserved else ~res
+    idx = np.where(sel)[0]
+    for m in ETSC_MODELS:
+        for rep in REPS:
+            for q in ("mean", "lo", "hi"):
+                a = r[f"{m}_{rep}_{q}"]
+                assert a.shape == (N_SNAPS, len(res)), f"{m}_{rep}_{q}: shape {a.shape}"
+                assert np.isfinite(a[:, sel]).all(), f"{m}_{rep}_{q}: NaN inside the evaluated set"
+                assert np.isnan(a[:, ~sel]).all(),   f"{m}_{rep}_{q}: values outside the evaluated set"
+    for rep in REPS:
+        D = r[f"teaser_{rep}_D"]
+        assert (D[sel] >= 0).all() and (D[~sel] == -1).all(), f"teaser_{rep}_D inconsistent"
+    return r, idx
 
 
-# === Constants % Setup ===
+dev, idx_dev = load_results('results_loto.npz',   use_reserved=False)
+hol, idx_hol = load_results('results_holdout.npz', use_reserved=True)
+for k in META_KEYS:
+    assert np.array_equal(dev[k], hol[k]), f"Metadata '{k}' different between dev and holdout"
+print(f"Model Fitting: {len(idx_dev)} events | Holdout: {len(idx_hol)} events")
 
-N_SNAPS    = 20
-EVAL_SNAPS = [4, 9, 14, 19]
-EVAL_MS    = [50, 100, 150, 200]
-ALL_MS     = [(s + 1) * 10 for s in range(N_SNAPS)]   # [10, 20, …, 200]
-TAU_BARS   = 0.75    # Fig 1 y 2
-TAU_LINES  = 0.95    # Fig 3 — cambia aquí para explorar
-BAR_W      = 0.15
-
-COLORS = {
-    "Freq LR":    "#0072B2",
-    "Bayes LR":   "#E69F00",
-    "MiniRocket": "#009E73",
-    "TEASER":     "#D55E00",
-}
-MARKERS = {
-    "Freq LR":    "o",
-    "Bayes LR":   "s",
-    "MiniRocket": "^",
-    "TEASER":     "D",
-}
-MODELS_ORDER = ["Freq LR", "Bayes LR", "MiniRocket", "TEASER"]
-
-KEY_DEV = [
-    ("Freq LR",    "Raw", "P_Fr",      "P_Fr_lo",      "P_Fr_hi",      None       ),
-    ("Freq LR",    "IIR", "P_Fi",      "P_Fi_lo",      "P_Fi_hi",      None       ),
-    ("Bayes LR",   "Raw", "P_A",       "P_A_lo",       "P_A_hi",       None       ),
-    ("Bayes LR",   "IIR", "P_Bp",      "P_Bp_lo",      "P_Bp_hi",      None       ),
-    ("MiniRocket", "Raw", "P_MR_raw",  "P_MR_raw_lo",  "P_MR_raw_hi",  None       ),
-    ("MiniRocket", "IIR", "P_MR",      "P_MR_lo",      "P_MR_hi",      None       ),
-    ("TEASER",     "Raw", "P_TE",      None,            None,           "D_TE"     ),
-    ("TEASER",     "IIR", "P_TE_IRR",  None,            None,           "D_TE_IRR" ),
-]
-KEY_HOLD = [
-    ("Freq LR",    "Raw", "Ph_Fr",      "Ph_Fr_lo",      "Ph_Fr_hi",      None          ),
-    ("Freq LR",    "IIR", "Ph_Fi",      "Ph_Fi_lo",      "Ph_Fi_hi",      None          ),
-    ("Bayes LR",   "Raw", "Ph_A",       "Ph_A_lo",       "Ph_A_hi",       None          ),
-    ("Bayes LR",   "IIR", "Ph_Bp",      "Ph_Bp_lo",      "Ph_Bp_hi",      None          ),
-    ("MiniRocket", "Raw", "Ph_MR_raw",  "Ph_MR_raw_lo",  "Ph_MR_raw_hi",  None          ),
-    ("MiniRocket", "IIR", "Ph_MR",      "Ph_MR_lo",      "Ph_MR_hi",      None          ),
-    ("TEASER",     "Raw", "P_TE_h",     None,            None,            "D_TE_h"      ),
-    ("TEASER",     "IIR", "P_TE_IRR_h", None,            None,            "D_TE_IRR_h"  ),
-]
-
-METRIC_IDX = {"acc": (0, 1, 2), "hm": (3, 4, 5), "cov": (6, 6, 6)}
-YLIMS      = {"acc": (0, 108),  "hm": (0, 108),  "cov": (0, 108) }
-
+#%%
 # ==== Functions ====
 
-def extract(all_, key, idx, n):
-    arr = all_[key]
-    ax  = 1 if arr.ndim == 2 else 0
-    return arr if arr.shape[ax] == n else (arr[:, idx] if arr.ndim == 2 else arr[idx])
-
-def first_decision(P, tau):
-    committed = np.maximum(P, 1.0 - P) >= tau
-    D = np.argmax(committed, axis=0)
-    D[~committed.any(axis=0)] = N_SNAPS - 1
-    return D
-
-
-def acc_point(P_snap, y, D, s):
-    mask = D <= s
-    if not mask.any():
-        return np.nan
-    Pc, yc = P_snap[mask], y[mask]
-    v = np.isfinite(Pc)
-    return ((Pc[v] >= 0.5).astype(int) == yc[v]).mean() if v.any() else np.nan
-
-def acc_bounds(P_snap, Plo, Phi, y, D, s):
-    mask = D <= s
-    if not mask.any():
-        return np.nan, np.nan
-    yv = y[mask]; Pv = P_snap[mask]
-    lo = Plo[mask]; hi = Phi[mask]
-    v  = np.isfinite(Pv)
-    if not v.any():
-        return np.nan, np.nan
-    yv, lo, hi = yv[v], lo[v], hi[v]
-    return (((np.where(yv==1, lo, hi) >= 0.5).astype(int) == yv).mean(),
-            ((np.where(yv==1, hi, lo) >= 0.5).astype(int) == yv).mean())
-
-def hm(acc, s):
-    if np.isnan(acc): return np.nan
-    eps = (s + 1) / N_SNAPS
-    d   = acc + (1.0 - eps)
-    return 2.0 * acc * (1.0 - eps) / d if d > 0 else 0.0
+def outcomes(r, idx, cfg, tau=TAU_MAIN, rule=RULE_MAIN):
+    m, rep = cfg.split("_")
+    y = r["y"].astype(int)[idx]
+    if m == "teaser":
+        D, p, f = helper.teaser_decisions(r[f"teaser_{rep}_mean"][:, idx], r[f"teaser_{rep}_D"][idx])
+    else:
+        D, p, f = helper.stop_rule(r[f"{cfg}_mean"][:, idx], r[f"{cfg}_lo"][:, idx],
+                                   r[f"{cfg}_hi"][:, idx], tau, rule, v=V)
+    return helper.event_outcomes(D, p, f, y)
 
 
-def compute_all(all_, key_list, idx, y, tau):
-    n, out = len(idx), {}
-    for model, repr_, k_P, k_lo, k_hi, k_D in key_list:
-        if k_P not in all_: continue
-        P      = extract(all_, k_P, idx, n)
-        has_ci = k_lo is not None and k_lo in all_
-        if has_ci:
-            Plo = extract(all_, k_lo, idx, n)
-            Phi = extract(all_, k_hi, idx, n)
-        D = (extract(all_, k_D, idx, n) if (k_D and k_D in all_)
-             else first_decision(P, tau))
-        for s in range(N_SNAPS):
-            acc        = acc_point(P[s], y, D, s)
-            a_lo, a_hi = acc_bounds(P[s], Plo[s], Phi[s], y, D, s) if has_ci else (np.nan, np.nan)
-            cov        = (D <= s).mean()
-            out[(model, repr_, s)] = (acc, a_lo, a_hi,
-                                      hm(acc, s), hm(a_lo, s), hm(a_hi, s), cov)
-    return out
+def summary(out, boots):
+    m  = helper.aggregate(out, N_SNAPS)
+    ci = helper.boot_ci(out, boots, N_SNAPS)
+    return {"acc": m["acc"], "acc_lo": ci["acc"][0], "acc_hi": ci["acc"][1],
+            "t_ms": m["t_ms"], "t_lo": ci["t_ms"][0], "t_hi": ci["t_ms"][1],
+            "hm": m["hm"], "hm_lo": ci["hm"][0], "hm_hi": ci["hm"][1],
+            "forced": m["forced"]}
 
 
-def get_series(data, model, repr_, snaps, metric):
-    i_mid, i_lo, i_hi = METRIC_IDX[metric]
-    pull = lambda i: np.array([data.get((model, repr_, s), (np.nan,)*7)[i] * 100
-                                for s in snaps])
-    return pull(i_mid), pull(i_lo), pull(i_hi)
-
-YLABELS = {
-    "acc": r"Accuracy (\%)",
-    "hm":  r"Harmonic Mean (\%)",
-    "cov": r"Coverage (\%)",
-}
-
-REPR_TITLES = {"Raw": "Raw Signal", "IIR": "IIR Filtered Signal"}
-
-def _style_ax(ax, x_vals, x_labels, metric):
-    ax.set_xticks(x_vals)
-    ax.set_xticklabels(x_labels)
-    ax.set_ylim(*YLIMS[metric])
-    if metric == "cov":
-        ax.axhline(100, color="gray", linestyle="--", linewidth=0.8, alpha=0.6, zorder=0)
-    ax.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
-    ax.spines[["top", "right"]].set_visible(False)
+def show(df, title):
+    ci = lambda v, lo, hi, s, d: f"{v*s:.{d}f} [{lo*s:.{d}f}, {hi*s:.{d}f}]"
+    view = df[[c for c in ("model", "signal", "rule", "tau") if c in df]].copy()
+    view["Acc (%)"]    = [ci(a, l, h, 100, 1) for a, l, h in zip(df.acc,  df.acc_lo, df.acc_hi)]
+    view["t (ms)"]     = [ci(a, l, h, 1, 1)   for a, l, h in zip(df.t_ms, df.t_lo,   df.t_hi)]
+    view["HM"]         = [ci(a, l, h, 1, 3)   for a, l, h in zip(df.hm,   df.hm_lo,  df.hm_hi)]
+    view["Forced (%)"] = (100 * df.forced).round(1)
+    print(f"\n==== {title} ====")
+    print(view.to_string(index=False))
 
 
-def fig_bars(data, eval_snaps, eval_ms):
-    offsets = (np.arange(len(MODELS_ORDER)) - (len(MODELS_ORDER) - 1) / 2) * BAR_W
-    x_pos   = np.arange(len(eval_snaps), dtype=float)
+boots_dev = helper.boot_indices(helper.hole_uid(dev["tool"][idx_dev], dev["hole"][idx_dev]), N_BOOT, SEED)
+boots_hol = helper.boot_indices(helper.hole_uid(hol["tool"][idx_hol], hol["hole"][idx_hol]), N_BOOT, SEED)
 
-    fig, axes = plt.subplots(3, 2, figsize=(12, 10), sharey="row",
-                             gridspec_kw={"hspace": 0.40, "wspace": 0.10})
+#%%
+# ==== T1: Metrics for Development (Supplementary Info) ====
+rows = []
+for m in ETSC_MODELS:
+    for rep in REPS:
+        cfg = f"{m}_{rep}"
+        for rule in RULES:
+            for tau in TAUS:
+                rows.append({"model": MODELS[m], "signal": REPS[rep], "rule": rule, "tau": tau,
+                             **summary(outcomes(dev, idx_dev, cfg, tau, rule), boots_dev)})
+for rep in REPS:
+    rows.append({"model": MODELS["teaser"], "signal": REPS[rep], "rule": "own", "tau": np.nan,
+                 **summary(outcomes(dev, idx_dev, f"teaser_{rep}"), boots_dev)})
+T1 = pd.DataFrame(rows)
+show(T1, "T1 - Development Metrics (Interval Rule and using Mean)")
 
-    for col, repr_ in enumerate(["Raw", "IIR"]):
-        axes[0, col].set_title(REPR_TITLES.get(repr_, repr_), fontsize=10, fontweight="bold", pad=6)
-        for row, metric in enumerate(["acc", "hm", "cov"]):
-            ax = axes[row, col]
-            for m_i, model in enumerate(MODELS_ORDER):
-                vals, vlo, vhi = get_series(data, model, repr_, eval_snaps, metric)
-                x, color = x_pos + offsets[m_i], COLORS[model]
-                if model == "TEASER":
-                    ax.plot(x, vals, marker=MARKERS[model], color=color,
-                            linestyle="none", markersize=7,
-                            markeredgecolor="black", markeredgewidth=0.6, zorder=4)
-                else:
-                    ax.bar(x, vals, width=BAR_W * 0.88, color=color,
-                           alpha=0.82, edgecolor=color, linewidth=0.7, zorder=3)
-                    if metric != "cov":
-                        ok = np.isfinite(vlo) & np.isfinite(vhi)
-                        if ok.any():
-                            ax.errorbar(x[ok], vals[ok],
-                                        yerr=[vals[ok]-vlo[ok], vhi[ok]-vals[ok]],
-                                        fmt="none", color="black",
-                                        capsize=3, capthick=0.8, elinewidth=0.8, zorder=5)
-            _style_ax(ax, x_pos, [str(ms) for ms in eval_ms], metric)
-            ax.set_xlim(-0.5, len(eval_snaps) - 0.5)
+#%%
+# ==== T2: Holdout at select comparison baseline ====
+OUT_HOL = {cfg: outcomes(hol, idx_hol, cfg) for cfg in CONFIGS}     
+T2 = pd.DataFrame([{"model": MODELS[cfg.split("_")[0]], "signal": REPS[cfg.split("_")[1]],
+                    **summary(OUT_HOL[cfg], boots_hol)} for cfg in CONFIGS])
+show(T2, f"T2 - Holdout, tau = {TAU_MAIN} (interval rule; TEASER with its rule)")
 
-            if col == 0:
-                ax.set_ylabel(YLABELS[metric])
-            if row == 2:
-                ax.set_xlabel("Time (ms)")
+#%%
+# ==== Pruebas no paramétricas sobre el holdout (tau = 0.95) ====
+# Unidad repetida: el agujero (sus 2 eventos). 8 configuraciones como tratamientos.
+METRICS = {"acc": "Accuracy", "t_ms": "Decision time (ms)", "hm": "HM"}
 
-    handles = ([mpatches.Patch(color=COLORS[m], alpha=0.82, label=m)
-                for m in ["Freq LR", "Bayes LR", "MiniRocket"]] +
-               [Line2D([0],[0], marker=MARKERS["TEASER"], color="w",
-                       markerfacecolor=COLORS["TEASER"], markeredgecolor="black",
-                       markersize=8, label="TEASER"),
-                Line2D([0],[0], color="black", linewidth=0.9, label="Worst/best-case CI")])
-    fig.legend(handles=handles, loc="lower center", ncol=5,
-               frameon=False, bbox_to_anchor=(0.5, -0.01))
-    fig.tight_layout(rect=[0, 0.06, 1, 1])
-    return fig
+hu_hol = helper.hole_uid(hol["tool"][idx_hol], hol["hole"][idx_hol])
+holes, ACC_h, TMS_h, HM_h = helper.per_hole_matrix([OUT_HOL[c] for c in CONFIGS], hu_hol, N_SNAPS)
+X_HOLE = {"acc": ACC_h, "t_ms": TMS_h, "hm": HM_h}
+print(f"\nMatriz por agujero: {len(holes)} agujeros x {len(CONFIGS)} configuraciones")
 
+# Comparaciones fijadas: IIR vs Raw dentro de cada modelo, y modelos entre sí dentro de cada representación
+PAIRS = [(f"{m}_raw", f"{m}_iir") for m in MODELS]
+for rep in REPS:
+    ms = [f"{m}_{rep}" for m in MODELS]
+    PAIRS += [(ms[i], ms[j]) for i in range(len(ms)) for j in range(i + 1, len(ms))]
 
-def fig_lines(data, all_ms, truncate_hm=True):
-    all_snaps = list(range(N_SNAPS))
-    ms        = np.array(all_ms)
+#%%
+# ==== T3: Friedman por métrica ====
+T3 = pd.DataFrame([{"metric": METRICS[k], **helper.friedman(X_HOLE[k])} for k in METRICS])
+print("\n==== T3 - Friedman (holdout, tau = %.2f, n = agujeros) ====" % TAU_MAIN)
+print(T3.to_string(index=False, formatters={"chi2": "{:.2f}".format, "p": "{:.2e}".format,
+                                             "W": "{:.3f}".format}))
 
-    snaps_hm = list(range(N_SNAPS - 1)) if truncate_hm else all_snaps
-    ms_hm    = ms[:-1]                  if truncate_hm else ms
+#%%
+# ==== T4: post-hoc de Wilcoxon pareado con Holm (por métrica) ====
+label = lambda c: f"{MODELS[c.split('_')[0]]} {REPS[c.split('_')[1]]}"
+T4 = pd.concat([helper.posthoc_wilcoxon(X_HOLE[k], CONFIGS, PAIRS).assign(metric=METRICS[k])
+                for k in METRICS], ignore_index=True)
+T4["A"] = T4["A"].map(label)
+T4["B"] = T4["B"].map(label)
+T4 = T4[["metric", "A", "B", "mean_A", "mean_B", "n_diff", "W_stat", "p", "p_holm", "sig"]]
+print("\n==== T4 - Post-hoc Wilcoxon pareado (Holm dentro de cada métrica, %d comparaciones) ====" % len(PAIRS))
+print(T4.to_string(index=False, formatters={"mean_A": "{:.3f}".format, "mean_B": "{:.3f}".format,
+                                             "W_stat": "{:.1f}".format, "p": "{:.2e}".format,
+                                             "p_holm": "{:.2e}".format}))
 
-    SNAP_DATA = {"acc": (all_snaps, ms), "hm": (snaps_hm, ms_hm), "cov": (all_snaps, ms)}
-    YLIMS_L   = {"acc": (0, 105),       "hm": (0, 100),           "cov": (0, 105)}
+#%%
+# ==== Figuras: configuración ====
+FIG_DIR = os.path.join(os.getcwd(), "images")
+os.makedirs(FIG_DIR, exist_ok=True)
 
-    fig, axes = plt.subplots(3, 2, figsize=(10, 8.5), sharey="row",
-                             gridspec_kw={"hspace": 0.38, "wspace": 0.10})
-
-    for col, repr_ in enumerate(["Raw", "IIR"]):
-        ls_repr = "--" if repr_ == "Raw" else "-"
-        axes[0, col].set_title(REPR_TITLES.get(repr_, repr_), fontsize=10, fontweight="bold", pad=6)
-        for row, metric in enumerate(["acc", "hm", "cov"]):
-            ax            = axes[row, col]
-            snaps_m, ms_m = SNAP_DATA[metric]
-
-            tick_ms = [t for t in ms_m if t % 20 == 0]
-            for t in tick_ms:
-                ax.axvline(t, color="gray", linestyle=":",
-                           linewidth=0.7, alpha=0.5, zorder=0)
-
-            for model in MODELS_ORDER:
-                color = COLORS[model]
-                vals, _, _ = get_series(data, model, repr_, snaps_m, metric)
-                ax.plot(ms_m, vals,
-                        color=color, linestyle=ls_repr, linewidth=1.8,
-                        zorder=4 if model == "TEASER" else 3)
-
-            ax.set_xticks(tick_ms)
-            ax.set_xticklabels([str(t) for t in tick_ms], rotation=90, ha="center")
-            ax.set_xlim(ms_m[0] - 5, ms_m[-1] + 5)
-            ax.set_ylim(*YLIMS_L[metric])
-
-            if metric == "cov":
-                ax.axhline(100, color="gray", linestyle="--",
-                           linewidth=0.8, alpha=0.6, zorder=0)
-            ax.grid(axis="y", linestyle="--", alpha=0.35, zorder=0)
-            ax.spines[["top", "right"]].set_visible(False)
-
-            if col == 0:
-                ax.set_ylabel(YLABELS[metric])
-            if row == 2:
-                ax.set_xlabel("Time (ms)")
-
-    handles = ([Line2D([0],[0], color=COLORS[m], linewidth=1.6,
-                       linestyle="-", label=m)
-                for m in ["Freq LR", "Bayes LR", "MiniRocket"]] +
-               [Line2D([0],[0], color=COLORS["TEASER"], linewidth=1.6,
-                       linestyle="-", label="TEASER")])
-    fig.legend(handles=handles, loc="lower center", ncol=5,
-               frameon=False, bbox_to_anchor=(0.5, -0.01), fontsize=12)
-    fig.tight_layout(rect=[0, 0.06, 1, 1])
-    return fig
+COLORS = {"Freq LR": "#0072B2", "Bayes LR": "#E69F00", "MiniRocket": "#009E73", "TEASER": "#D55E00"}
+T_MAX  = N_SNAPS * helper.SNAP_MS                       # 200 ms
+MIN_DECIDED = 10       # F2: la exactitud acumulada se dibuja solo con al menos 10 eventos decididos
 
 
-TAUS_TABLE  = [0.90, 0.95, 0.99]
-SNAPS_TABLE = [0, 1, 2, 3, 4, 5]
-MS_TABLE    = [10, 20, 40, 60, 80, 100]
+def save(fig, name):
+    fig.savefig(os.path.join(FIG_DIR, f"{name}.pdf"), bbox_inches="tight")
 
 
-def auc_at_snap(P_snap, y, D, s):
-    mask = D <= s
-    if mask.sum() < 2:
-        return np.nan
-    p_cls, y_cls = P_snap[mask], y[mask]
-    v = np.isfinite(p_cls)
-    if len(np.unique(y_cls[v])) < 2:
-        return np.nan
-    try:
-        return roc_auc_score(y_cls[v], p_cls[v]) * 100
-    except Exception:
-        return np.nan
+#%%
+# ==== F1: regla de intervalo frente a regla de la media (holdout, tau = 0.95; TEASER como referencia) ====
+plt.rcParams["hatch.linewidth"] = 0.5
+RULE_HATCH = {"interval": "", "mean": "///", "own": "..."}
+RULE_LABEL = {"interval": "Interval rule", "mean": "Mean rule", "own": "Own rule (TEASER)"}
 
+H_RULE = pd.DataFrame([{"model": m, "signal": rep, "rule": rule,
+                        **summary(outcomes(hol, idx_hol, f"{m}_{rep}", TAU_MAIN, rule), boots_hol)}
+                       for m in ETSC_MODELS for rep in REPS for rule in RULES] +
+                      [{"model": "teaser", "signal": rep, "rule": "own",
+                        **summary(OUT_HOL[f"teaser_{rep}"], boots_hol)} for rep in REPS])
 
-def compute_table(all_, key_list, idx, y, taus, snaps, ms_list):
-    n, rows = len(idx), []
-    for model, repr_, k_P, k_lo, k_hi, k_D in key_list:
-        if k_P not in all_:
-            continue
-        P      = extract(all_, k_P, idx, n)
-        has_ci = k_lo is not None and k_lo in all_
-        Plo    = extract(all_, k_lo, idx, n) if has_ci else None
-        Phi    = extract(all_, k_hi, idx, n) if has_ci else None
-        is_te  = k_D is not None and k_D in all_
-        D_te   = extract(all_, k_D, idx, n).astype(int) if is_te else None
+F1_ROWS = [("acc", "acc_lo", "acc_hi", 100, r"Accuracy (\%)"),
+           ("t_ms", "t_lo", "t_hi", 1, "Decision time (ms)"),
+           ("hm", "hm_lo", "hm_hi", 1, "HM")]
+W1 = 0.35                                                 # ancho de cada barra
 
-        for s, ms in zip(snaps, ms_list):
-            row = {"Model": model, "Repr": repr_, "ms": ms}
-            for tau in taus:
-                D = D_te if is_te else first_decision(P, tau)
+fig, axes = plt.subplots(3, 2, figsize=(7.0, 6.5), sharex=True, sharey="row")
+for c, rep in enumerate(REPS):
+    for r, (k, lo, hi, s, ylab) in enumerate(F1_ROWS):
+        ax = axes[r, c]
+        for i, m in enumerate(MODELS):
+            rows = H_RULE[(H_RULE["model"] == m) & (H_RULE["signal"] == rep)]
+            if m != "teaser":
+                rows = rows.set_index("rule").loc[list(RULES)].reset_index()
+            xs  = i + (np.arange(len(rows)) - (len(rows) - 1) / 2) * W1
+            v   = s * rows[k].values
+            err = np.vstack([v - s * rows[lo].values, s * rows[hi].values - v])
+            for xj, vj, rule in zip(xs, v, rows["rule"]):
+                ax.bar(xj, vj, width=W1, color=COLORS[MODELS[m]], hatch=RULE_HATCH[rule],
+                       edgecolor="black", linewidth=0.5)
+            ax.errorbar(xs, v, yerr=err, fmt="none", ecolor="black", elinewidth=0.7, capsize=2)
+        if c == 0:
+            ax.set_ylabel(ylab)
+        if r == 0:
+            ax.set_title(REPS[rep])
+    axes[-1, c].set_xticks(np.arange(len(MODELS)))
+    axes[-1, c].set_xticklabels(list(MODELS.values()))
+axes[0, 0].set_ylim(0, 100)
+axes[2, 0].set_ylim(0, 1)
+handles = [plt.Rectangle((0, 0), 1, 1, facecolor="white", edgecolor="black", linewidth=0.5,
+                         hatch=RULE_HATCH[rule]) for rule in RULE_HATCH]
+fig.legend(handles, list(RULE_LABEL.values()), loc="upper center", ncol=len(RULE_HATCH),
+           fontsize=8, bbox_to_anchor=(0.5, 1.03))
+fig.tight_layout()
+#save(fig, "F1_holdout_rules")
 
-                acc_v        = acc_point(P[s], y, D, s)
-                a_lo, a_hi   = (acc_bounds(P[s], Plo[s], Phi[s], y, D, s)
-                                if has_ci else (np.nan, np.nan))
-                auc_v        = auc_at_snap(P[s], y, D, s)
-                cov_v        = (D <= s).mean() * 100
-                hm_v         = hm(acc_v, s)
-                hm_lo_v      = hm(a_lo,  s)
-                hm_hi_v      = hm(a_hi,  s)
+#%%
+# ==== F2: evolución en el tiempo (holdout, tau = 0.95) ====
+t_axis = (np.arange(N_SNAPS) + 1) * helper.SNAP_MS
+CURVES = {cfg: helper.time_curves(OUT_HOL[cfg], N_SNAPS) for cfg in CONFIGS}
 
-                def pct(x): return x * 100 if not np.isnan(x) else np.nan
+fig, axes = plt.subplots(2, 2, figsize=(7.0, 4.8), sharex=True, sharey="row")
+for c, rep in enumerate(REPS):
+    for m in MODELS:
+        acc_cum, cov = CURVES[f"{m}_{rep}"]
+        acc_cum = np.where(cov * len(idx_hol) >= MIN_DECIDED, acc_cum, np.nan)
+        axes[0, c].plot(t_axis, 100 * acc_cum, color=COLORS[MODELS[m]], marker="o", ms=2.5, lw=1.2,
+                        label=MODELS[m])
+        axes[1, c].plot(t_axis, 100 * cov, color=COLORS[MODELS[m]], marker="o", ms=2.5, lw=1.2)
+    axes[0, c].set_title(REPS[rep])
+    axes[1, c].set_xlabel("Time from detected contact (ms)")
+axes[0, 0].set_ylabel(r"Accuracy of decided events (\%)")
+axes[1, 0].set_ylabel(r"Decided events (\%)")
+axes[1, 0].set_xlim(0, T_MAX)
+axes[1, 0].set_xticks(np.arange(0, T_MAX + 1, 50))
+axes[1, 0].set_ylim(0, 102)
+axes[0, 0].legend(loc="lower right", fontsize=8)
+fig.tight_layout()
+#save(fig, "F2_holdout_time")
 
-                row[f"t{tau}_acc"] = (pct(acc_v), pct(a_lo), pct(a_hi))
-                row[f"t{tau}_auc"] = auc_v
-                row[f"t{tau}_hm"]  = (pct(hm_v), pct(hm_lo_v), pct(hm_hi_v))
-                row[f"t{tau}_cov"] = cov_v
-            rows.append(row)
-    return pd.DataFrame(rows)
+#%%
+# ==== F3: plano exactitud-tiempo (holdout, regla de intervalo, los cuatro tau) con isolíneas de HM ====
+PLANE = pd.DataFrame([{"cfg": f"{m}_{rep}", "tau": tau,
+                       **helper.aggregate(outcomes(hol, idx_hol, f"{m}_{rep}", tau, RULE_MAIN), N_SNAPS)}
+                      for m in ETSC_MODELS for rep in REPS for tau in TAUS])
 
+HM_LEVELS = [0.5, 0.6, 0.7, 0.8, 0.9]
+YLIM3     = {"raw": (70, 100.5), "iir": (94, 100.3)}      # el panel IIR se amplía: todo está por encima del 95 %
+# Exactitud a la que se rotula cada isolínea (fuera de los datos); la de 0.9 no llega a 0.75
+LAB_ACC   = {"raw": {0.5: 0.75, 0.6: 0.75, 0.7: 0.75, 0.8: 0.75, 0.9: 0.86},
+             "iir": {L: 0.95 for L in HM_LEVELS}}
 
-def fmt_ci(triple):
-    v, lo, hi = triple
-    if np.isnan(v):
-        return "---"
-    if np.isnan(lo) or np.isnan(hi):
-        return f"{v:.1f}"
-    half = max(v - lo, hi - v)
-    return rf"{v:.1f}$_{{\pm{half:.1f}}}$"
+# HM = 2 Acc (1 - E) / (Acc + 1 - E), con E = t / T_MAX
+tt, aa  = np.meshgrid(np.linspace(0, T_MAX, 400), np.linspace(0.60, 1.0, 400))
+HM_GRID = 2 * aa * (1 - tt / T_MAX) / (aa + 1 - tt / T_MAX)
+hm_t    = lambda L, a: T_MAX * (1 - L * a / (2 * a - L))  # tiempo en que la isolínea L cruza la exactitud a
 
+fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.6), sharex=True)
+for c, rep in enumerate(REPS):
+    ax = axes[c]
+    cs = ax.contour(tt, 100 * aa, HM_GRID, levels=HM_LEVELS, colors="0.7", linewidths=0.6, linestyles=":")
+    labs = ax.clabel(cs, fmt="%.1f", fontsize=7, inline=False,
+                     manual=[(hm_t(L, LAB_ACC[rep][L]), 100 * LAB_ACC[rep][L]) for L in HM_LEVELS])
+    for t in labs:
+        t.set_bbox(dict(facecolor="white", edgecolor="none", pad=0.5))
+    for m in MODELS:
+        col = COLORS[MODELS[m]]
+        t2  = T2[(T2["model"] == MODELS[m]) & (T2["signal"] == REPS[rep])].iloc[0]
+        if m != "teaser":
+            pts = PLANE[PLANE["cfg"] == f"{m}_{rep}"].sort_values("tau")
+            ax.plot(pts["t_ms"], 100 * pts["acc"], color=col, marker="o", ms=3, lw=1.0)
+        ax.errorbar(t2["t_ms"], 100 * t2["acc"],
+                    xerr=[[t2["t_ms"] - t2["t_lo"]], [t2["t_hi"] - t2["t_ms"]]],
+                    yerr=[[100 * (t2["acc"] - t2["acc_lo"])], [100 * (t2["acc_hi"] - t2["acc"])]],
+                    fmt="D" if m == "teaser" else "o", ms=6, color=col, mec="black", mew=0.6,
+                    ecolor=col, elinewidth=0.9, capsize=2.5, zorder=3)
+    ax.set_ylim(*YLIM3[rep])
+    ax.set_title(REPS[rep])
+    ax.set_xlabel("Mean decision time (ms)")
+axes[0].set_ylabel(r"Accuracy (\%)")
+axes[0].set_xlim(0, T_MAX)
+axes[0].set_xticks(np.arange(0, T_MAX + 1, 50))
 
-def df_to_latex(df, taus=TAUS_TABLE):
-    lines = []
-    for _, r in df.iterrows():
-        cells = [r["Model"], r["Repr"], str(int(r["ms"]))]
-        for tau in taus:
-            cells += [
-                fmt_ci(r[f"t{tau}_acc"]),
-                f"{r[f't{tau}_auc']:.1f}" if not np.isnan(r[f"t{tau}_auc"]) else "---",
-                fmt_ci(r[f"t{tau}_hm"]),
-                f"{r[f't{tau}_cov']:.0f}",
-            ]
-        lines.append(" & ".join(cells) + r" \\")
-    return "\n".join(lines)
-
-
-# ==== Make figures ====
-data_dev   = compute_all(all_, KEY_DEV,  idx_dev,  y_all[idx_dev], TAU_BARS)
-data_hold  = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          TAU_BARS)
-data_lines = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          TAU_LINES)
-data_lines_2 = compute_all(all_, KEY_HOLD, idx_hold, y_hold,          0.99)
-
-img_dir = os.path.join(os.getcwd(), 'images')
-
-fig1 = fig_bars(data_dev,   EVAL_SNAPS, EVAL_MS)
-#fig1.savefig(os.path.join(img_dir, "fig_development.svg"),   bbox_inches="tight")
-
-fig2 = fig_bars(data_hold,  EVAL_SNAPS, EVAL_MS)
-#fig2.savefig(os.path.join(img_dir, "fig_holdout.svg"),  bbox_inches="tight")
-
-fig3 = fig_lines(data_lines, ALL_MS, truncate_hm=True)
-#fig3.savefig(os.path.join(img_dir, "fig_model_comparison_95.svg"), bbox_inches="tight")
-
-fig4 = fig_lines(data_lines_2, ALL_MS, truncate_hm=True)
-#fig4.savefig(os.path.join(img_dir, "fig_model_comparison_99.svg"), bbox_inches="tight")
+# Leyenda: colores por modelo + significado de los marcadores
+leg = [Line2D([], [], color=COLORS[MODELS[m]], marker="s", ls="", ms=6, label=MODELS[m]) for m in MODELS]
+leg += [Line2D([], [], color="0.4", marker="o", ms=3, lw=1.0,
+               label=r"$\tau$ = 0.75, 0.90, 0.95, 0.99 (left to right)"),
+        Line2D([], [], color="0.4", marker="o", ms=6, mec="black", mew=0.6, ls="",
+               label=r"$\tau$ = 0.95 with 95\% CI"),
+        Line2D([], [], color="0.4", marker="D", ms=6, mec="black", mew=0.6, ls="",
+               label=r"TEASER (own rule) with 95\% CI"),
+        Line2D([], [], color="0.7", ls=":", lw=0.8, label="HM iso-lines")]
+fig.legend(handles=leg, loc="upper center", ncol=4, fontsize=7.5, bbox_to_anchor=(0.5, 1.12))
+fig.tight_layout()
+#save(fig, "F3_holdout_tradeoff")
 
 plt.show()
 
 #%%
-# ==== Threshold comparison ====
-df_table = compute_table(all_, KEY_HOLD, idx_hold, y_hold,
-                         TAUS_TABLE, SNAPS_TABLE, MS_TABLE)
-df_table = df_table.sort_values(["Model", "Repr", "ms"])
-df_table
+# ==== Autocomprobación con los valores de referencia de la exploración ====
+def check(name, got, ref, tol):
+    ok = abs(got - ref) <= tol
+    print(f"  {'OK  ' if ok else 'FAIL'} {name:42s} got={got:.4f} ref={ref:.4f}")
+    return ok
 
-#print(df_table.to_string())
-#print()
-#print(df_to_latex(df_table))
-# %%
+r_mr  = T2[(T2["model"] == "MiniRocket") & (T2["signal"] == "IIR")].iloc[0]
+r_dev = T1[(T1["model"] == "MiniRocket") & (T1["signal"] == "IIR") &
+           (T1["rule"] == "interval") & (T1["tau"] == 0.95)].iloc[0]
+chi2  = T3.set_index("metric")["chi2"]
+print("\n==== Self-check ====")
+checks = [check("Hold-out MiniRocket IIR accuracy",  r_mr["acc"],  0.9934, 5e-4),
+          check("Hold-out MiniRocket IIR time (ms)", r_mr["t_ms"], 32.20,  0.01),
+          check("Hold-out MiniRocket IIR HM",        r_mr["hm"],   0.9097, 5e-4),
+          check("Friedman chi2 accuracy",            chi2[METRICS["acc"]],  197.65, 0.01),
+          check("Friedman chi2 decision time",       chi2[METRICS["t_ms"]], 668.73, 0.01),
+          check("Friedman chi2 HM",                  chi2[METRICS["hm"]],   671.32, 0.01),
+          check("Dev MiniRocket IIR accuracy",       r_dev["acc"],  0.999, 5e-4),
+          check("Dev MiniRocket IIR time (ms)",      r_dev["t_ms"], 24.6,  0.05)]
+print("Self-check passed" if all(checks) else "Self-check FAILED")
+

@@ -9,6 +9,8 @@ import pandas as pd
 import numpy as np
 
 import scipy
+from scipy import stats
+from statsmodels.stats.multitest import multipletests
 
 ptrn = re.compile(
     r'OSG_(?P<sensor>Acc|Kistler)_T(?P<tool>\d+)_P(?P<p>\d+)_C(?P<col>\d+)_L1')
@@ -152,4 +154,131 @@ cuts_ = {
     (5, 'c'): (int(24e3), int(30e3)),
 }
 
+# ==== Model evaluation ====
 
+SNAP_MS = 10        
+
+
+def hole_uid(tool, hole):
+    return np.asarray(tool, dtype=int) * 1000 + np.asarray(hole, dtype=int)
+
+
+def stop_rule(mean, lo, hi, tau, rule="interval", v=2):
+    mean = np.asarray(mean)
+    n_snaps, n = mean.shape
+    if rule == "interval":
+        ok_al, ok_cf = np.asarray(lo) >= tau, np.asarray(hi) <= 1 - tau
+    elif rule == "mean":
+        ok_al, ok_cf = mean >= tau, mean <= 1 - tau
+    else:
+        raise ValueError(f"Unknown rule: {rule}")
+
+    D      = np.full(n, n_snaps - 1, dtype=int)
+    pred   = (mean[n_snaps - 1] >= 0.5).astype(int)
+    forced = np.ones(n, dtype=bool)
+    run_al = np.zeros(n, dtype=int)
+    run_cf = np.zeros(n, dtype=int)
+    for s in range(n_snaps):
+        run_al = np.where(ok_al[s], run_al + 1, 0)
+        run_cf = np.where(ok_cf[s], run_cf + 1, 0)
+        new = forced & ((run_al >= v) | (run_cf >= v))
+        D[new]      = s
+        pred[new]   = (run_al[new] >= v).astype(int)
+        forced[new] = False
+    return D, pred, forced
+
+
+def teaser_decisions(P_locked, D):
+    P_locked = np.asarray(P_locked)
+    D        = np.asarray(D, dtype=int)
+    n_snaps  = P_locked.shape[0]
+    pred     = (P_locked[D, np.arange(len(D))] >= 0.5).astype(int)
+    forced   = D == n_snaps - 1
+    return D, pred, forced
+
+
+def event_outcomes(D, pred, forced, y, snap_ms=SNAP_MS):
+    D = np.asarray(D, dtype=int)
+    return {"correct": (np.asarray(pred) == np.asarray(y)).astype(float),
+            "t_ms":    (D + 1) * float(snap_ms),
+            "forced":  np.asarray(forced, dtype=bool),
+            "D":       D}
+
+
+def aggregate(out, n_snaps, snap_ms=SNAP_MS, idx=None):
+    sel = slice(None) if idx is None else idx
+    acc = out["correct"][sel].mean()
+    t   = out["t_ms"][sel].mean()
+    E   = t / (n_snaps * snap_ms)
+    hm  = 0.0 if acc + 1 - E == 0 else 2 * acc * (1 - E) / (acc + 1 - E)
+    return {"acc": acc, "t_ms": t, "hm": hm, "forced": out["forced"][sel].mean()}
+
+
+def boot_indices(groups, n_boot=2000, seed=0):
+    groups = np.asarray(groups)
+    rng    = np.random.default_rng(seed)
+    ug     = np.unique(groups)
+    by     = {g: np.where(groups == g)[0] for g in ug}
+    return [np.concatenate([by[g] for g in rng.choice(ug, size=len(ug), replace=True)])
+            for _ in range(n_boot)]
+
+
+def boot_ci(out, boots, n_snaps, snap_ms=SNAP_MS, level=0.95):
+    vals = np.array([[aggregate(out, n_snaps, snap_ms, b)[k] for k in ("acc", "t_ms", "hm")]
+                     for b in boots])
+    q = 100 * (1 - level) / 2
+    lo, hi = np.percentile(vals, [q, 100 - q], axis=0)
+    return {k: (lo[j], hi[j]) for j, k in enumerate(("acc", "t_ms", "hm"))}
+
+
+def time_curves(out, n_snaps):
+    D, correct = out["D"], out["correct"]
+    acc_cum  = np.full(n_snaps, np.nan)
+    coverage = np.zeros(n_snaps)
+    for s in range(n_snaps):
+        dec = D <= s
+        coverage[s] = dec.mean()
+        if dec.any():
+            acc_cum[s] = correct[dec].mean()
+    return acc_cum, coverage
+
+
+def per_hole_matrix(outs, groups, n_snaps, snap_ms=SNAP_MS):
+    groups = np.asarray(groups)
+    holes  = np.unique(groups)
+    k      = len(outs)
+    ACC, TMS, HM = (np.zeros((len(holes), k)) for _ in range(3))
+    for i, h in enumerate(holes):
+        sel = np.where(groups == h)[0]
+        for j, out in enumerate(outs):
+            m = aggregate(out, n_snaps, snap_ms, sel)
+            ACC[i, j], TMS[i, j], HM[i, j] = m["acc"], m["t_ms"], m["hm"]
+    return holes, np.round(ACC, 12), np.round(TMS, 12), np.round(HM, 12)
+
+
+def friedman(X):
+    X = np.asarray(X)
+    n, k = X.shape
+    chi2, p = stats.friedmanchisquare(*[X[:, j] for j in range(k)])
+    return {"chi2": chi2, "df": k - 1, "p": p, "W": chi2 / (n * (k - 1)), "n": n}
+
+
+def posthoc_wilcoxon(X, names, pairs):
+    X = np.asarray(X)
+    rows = []
+    for a, b in pairs:
+        xa, xb = X[:, names.index(a)], X[:, names.index(b)]
+        d = xa - xb
+        d = d[d != 0]                         # remove hole without differences
+        n_diff = len(d)
+        if n_diff == 0:                       # no differences: report nan
+            stat, p = np.nan, 1.0
+        else:
+            r = stats.wilcoxon(d)
+            stat, p = r.statistic, r.pvalue
+        rows.append({"A": a, "B": b, "mean_A": xa.mean(), "mean_B": xb.mean(),
+                     "n_diff": n_diff, "W_stat": stat, "p": p})
+    df = pd.DataFrame(rows)
+    df["p_holm"] = multipletests(df["p"].values, method="holm")[1]
+    df["sig"]    = df["p_holm"] < 0.05
+    return df
