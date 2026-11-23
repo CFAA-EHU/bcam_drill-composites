@@ -138,23 +138,33 @@ for rep in REPS:
 T3 = pd.DataFrame([{"metric": METRICS[k], **helper.friedman(X_HOLE[k])} for k in METRICS])
 print("\n==== T3 - Friedman (holdout, tau = %.2f, n = agujeros) ====" % TAU_MAIN)
 print(T3.to_string(index=False, formatters={"chi2": "{:.2f}".format, "p": "{:.2e}".format,
-                                             "W": "{:.3f}".format}))
+                                                 "W": "{:.3f}".format}))
 
 #%%
-# ==== T4: post-hoc de Wilcoxon pareado con Holm (por métrica) ====
-label = lambda c: f"{MODELS[c.split('_')[0]]} {REPS[c.split('_')[1]]}"
+# ==== T4: paired Wilcoxon post-hoc tests with Holm correction (per metric) ====
+fmt_p   = lambda p: "< 0.0001" if p < 1e-4 else f"{p:.4f}"          # 4 decimals, no scientific notation
+fmt_tex = lambda p: r"$<$\,0.0001" if p < 1e-4 else f"{p:.4f}"      # same, safe in LaTeX text mode
+label   = lambda c: f"{MODELS[c.split('_')[0]]} {REPS[c.split('_')[1]]}"
+
 T4 = pd.concat([helper.posthoc_wilcoxon(X_HOLE[k], CONFIGS, PAIRS).assign(metric=METRICS[k])
                 for k in METRICS], ignore_index=True)
-T4["A"] = T4["A"].map(label)
-T4["B"] = T4["B"].map(label)
-T4 = T4[["metric", "A", "B", "mean_A", "mean_B", "n_diff", "W_stat", "p", "p_holm", "sig"]]
-print("\n==== T4 - Post-hoc Wilcoxon pareado (Holm dentro de cada métrica, %d comparaciones) ====" % len(PAIRS))
-print(T4.to_string(index=False, formatters={"mean_A": "{:.3f}".format, "mean_B": "{:.3f}".format,
-                                             "W_stat": "{:.1f}".format, "p": "{:.2e}".format,
-                                             "p_holm": "{:.2e}".format}))
+T4["A"], T4["B"] = T4["A"].map(label), T4["B"].map(label)
+
+# Console view: decision time with 1 decimal, accuracy and HM with 3 decimals
+dec  = T4["metric"].str.startswith("Decision").map({True: 1, False: 3})
+view = T4[["metric", "A", "B", "n_diff"]].copy()
+view["mean_A"] = [f"{v:.{d}f}" for v, d in zip(T4["mean_A"], dec)]
+view["mean_B"] = [f"{v:.{d}f}" for v, d in zip(T4["mean_B"], dec)]
+view["W"]      = T4["W_stat"].map(lambda w: "-" if pd.isna(w) else f"{w:.1f}")
+view["p"]      = T4["p"].map(fmt_p)
+view["p_holm"] = T4["p_holm"].map(fmt_p)
+view["sig"]    = T4["sig"]
+print("\n==== T4 - Paired Wilcoxon post-hoc (Holm within each metric, %d comparisons) ====" % len(PAIRS))
+print(view[["metric", "A", "B", "mean_A", "mean_B", "n_diff", "W", "p", "p_holm", "sig"]]
+      .to_string(index=False))
 
 #%%
-# ==== Figuras: configuración ====
+# ==== Config figures ====
 FIG_DIR = os.path.join(os.getcwd(), "images")
 os.makedirs(FIG_DIR, exist_ok=True)
 
@@ -252,13 +262,13 @@ PLANE = pd.DataFrame([{"cfg": f"{m}_{rep}", "tau": tau,
                        **helper.aggregate(outcomes(hol, idx_hol, f"{m}_{rep}", tau, RULE_MAIN), N_SNAPS)}
                       for m in ETSC_MODELS for rep in REPS for tau in TAUS])
 
-HM_LEVELS = [0.5, 0.6, 0.7, 0.8, 0.9]
-YLIM3     = {"raw": (70, 100.5), "iir": (94, 100.3)}      
-LAB_ACC   = {"raw": {0.5: 0.75, 0.6: 0.75, 0.7: 0.75, 0.8: 0.75, 0.9: 0.86},
+HM_LEVELS = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+YLIM3     = {"raw": (60, 100.5), "iir": (92, 100.3)}
+LAB_ACC   = {"raw": {0.4: 0.75, 0.5: 0.75, 0.6: 0.75, 0.7: 0.75, 0.8: 0.75, 0.9: 0.86},
              "iir": {L: 0.95 for L in HM_LEVELS}}
 
 
-tt, aa  = np.meshgrid(np.linspace(0, T_MAX, 400), np.linspace(0.60, 1.0, 400))
+tt, aa  = np.meshgrid(np.linspace(0, T_MAX, 400), np.linspace(0.64, 1.0, 400))
 HM_GRID = 2 * aa * (1 - tt / T_MAX) / (aa + 1 - tt / T_MAX)
 hm_t    = lambda L, a: T_MAX * (1 - L * a / (2 * a - L))  # tiempo en que la isolínea L cruza la exactitud a
 
@@ -299,3 +309,5 @@ fig.tight_layout(rect=(0, 0, 1, 0.90))
 save(fig, "F3_holdout_tradeoff")
 plt.show()
 
+
+    # %%
