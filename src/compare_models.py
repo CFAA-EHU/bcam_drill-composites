@@ -143,7 +143,6 @@ print(T3.to_string(index=False, formatters={"chi2": "{:.2f}".format, "p": "{:.2e
 #%%
 # ==== T4: paired Wilcoxon post-hoc tests with Holm correction (per metric) ====
 fmt_p   = lambda p: "< 0.0001" if p < 1e-4 else f"{p:.4f}"          # 4 decimals, no scientific notation
-fmt_tex = lambda p: r"$<$\,0.0001" if p < 1e-4 else f"{p:.4f}"      # same, safe in LaTeX text mode
 label   = lambda c: f"{MODELS[c.split('_')[0]]} {REPS[c.split('_')[1]]}"
 
 T4 = pd.concat([helper.posthoc_wilcoxon(X_HOLE[k], CONFIGS, PAIRS).assign(metric=METRICS[k])
@@ -190,7 +189,7 @@ H_RULE = pd.DataFrame([{"model": m, "signal": rep, "rule": rule,
 F1_ROWS = [("acc", "acc_lo", "acc_hi", 100, r"Accuracy (\%)"),
            ("t_ms", "t_lo", "t_hi", 1, "Decision time (ms)"),
            ("hm", "hm_lo", "hm_hi", 1, "HM")]
-W1 = 0.35                                                 # ancho de cada barra
+W1 = 0.35                                              
 
 fig, axes = plt.subplots(3, 2, figsize=(7.0, 6.5), sharex=True, sharey="row")
 for c, rep in enumerate(REPS):
@@ -257,29 +256,16 @@ save(fig, "F2_holdout_time")
 plt.show()
 
 #%%
-# ==== F3: Acc - Time & HM curves====
+# ==== F3: accuracy-time trade-off across thresholds ====
 PLANE = pd.DataFrame([{"cfg": f"{m}_{rep}", "tau": tau,
                        **helper.aggregate(outcomes(hol, idx_hol, f"{m}_{rep}", tau, RULE_MAIN), N_SNAPS)}
                       for m in ETSC_MODELS for rep in REPS for tau in TAUS])
 
-HM_LEVELS = [0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
-YLIM3     = {"raw": (60, 100.5), "iir": (92, 100.3)}
-LAB_ACC   = {"raw": {0.4: 0.75, 0.5: 0.75, 0.6: 0.75, 0.7: 0.75, 0.8: 0.75, 0.9: 0.86},
-             "iir": {L: 0.95 for L in HM_LEVELS}}
-
-
-tt, aa  = np.meshgrid(np.linspace(0, T_MAX, 400), np.linspace(0.64, 1.0, 400))
-HM_GRID = 2 * aa * (1 - tt / T_MAX) / (aa + 1 - tt / T_MAX)
-hm_t    = lambda L, a: T_MAX * (1 - L * a / (2 * a - L))  # tiempo en que la isolínea L cruza la exactitud a
+YLIM3 = {"raw": (60, 100.5), "iir": (92, 100.3)}
 
 fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.6), sharex=True)
 for c, rep in enumerate(REPS):
     ax = axes[c]
-    cs = ax.contour(tt, 100 * aa, HM_GRID, levels=HM_LEVELS, colors="0.7", linewidths=1.1, linestyles=":")
-    labs = ax.clabel(cs, fmt="%.1f", fontsize=10, inline=False,
-                     manual=[(hm_t(L, LAB_ACC[rep][L]), 100 * LAB_ACC[rep][L]) for L in HM_LEVELS])
-    for t in labs:
-        t.set_bbox(dict(facecolor="white", edgecolor="none", pad=0.5))
     for m in MODELS:
         col = COLORS[MODELS[m]]
         t2  = T2[(T2["model"] == MODELS[m]) & (T2["signal"] == REPS[rep])].iloc[0]
@@ -298,16 +284,12 @@ axes[0].set_ylabel(r"Accuracy (\%)")
 axes[0].set_xlim(0, T_MAX)
 axes[0].set_xticks(np.arange(0, T_MAX + 1, 50))
 
-
-# Legend:
+# Legend
 leg = [Line2D([], [], color=COLORS[MODELS[m]], marker="s", ls="", ms=6, label=MODELS[m]) for m in MODELS]
 leg += [Line2D([], [], color="0.4", marker="o", ms=6, mec="black", mew=0.6, ls="",
-               label=r"$\tau$ = 0.95 with 95\% CI"),
-        Line2D([], [], color="0.7", ls=":", lw=0.8, label="Iso-HM lines")]
+               label=r"$\tau$ = 0.95 with 95\% CI")]
 fig.legend(handles=leg, loc="upper center", ncol=3)
-fig.tight_layout(rect=(0, 0, 1, 0.90))  
+fig.tight_layout(rect=(0, 0, 1, 0.90))
 save(fig, "F3_holdout_tradeoff")
 plt.show()
 
-
-    # %%
