@@ -191,7 +191,7 @@ F1_ROWS = [("acc", "acc_lo", "acc_hi", 100, r"Accuracy (\%)"),
            ("hm", "hm_lo", "hm_hi", 1, "HM")]
 W1 = 0.35                                              
 
-fig, axes = plt.subplots(3, 2, figsize=(7.0, 6.5), sharex=True, sharey="row")
+fig, axes = plt.subplots(3, 2, figsize=(7.0, 4.8), sharex=True, sharey="row")
 for c, rep in enumerate(REPS):
     for r, (k, lo, hi, s, ylab) in enumerate(F1_ROWS):
         ax = axes[r, c]
@@ -244,7 +244,7 @@ for c, rep in enumerate(REPS):
 
         
     axes[0, c].set_title(REPS[rep])
-    axes[1, c].set_xlabel("Time from detected contact (ms)")
+    axes[1, c].set_xlabel("Time from detected event (ms)")
 axes[0, 0].set_ylabel(r"Accuracy of decided events (\%)")
 axes[1, 0].set_ylabel(r"Decided events (\%)")
 axes[1, 0].set_xlim(0, T_MAX)
