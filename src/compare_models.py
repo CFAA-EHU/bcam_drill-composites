@@ -3,6 +3,8 @@
 import os
 import numpy as np
 import pandas as pd
+
+
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
@@ -118,8 +120,8 @@ T2 = pd.DataFrame([{"model": MODELS[cfg.split("_")[0]], "signal": REPS[cfg.split
 show(T2, f"T2 - Holdout, tau = {TAU_MAIN} (interval rule; TEASER with its rule)")
 
 #%%
-# ==== Pruebas no paramétricas sobre el holdout (tau = 0.95) ====
-# Unidad repetida: el agujero (sus 2 eventos). 8 configuraciones como tratamientos.
+# ==== Non-parametric statistics test ====
+
 METRICS = {"acc": "Accuracy", "t_ms": "Decision time (ms)", "hm": "HM"}
 
 hu_hol = helper.hole_uid(hol["tool"][idx_hol], hol["hole"][idx_hol])
@@ -127,14 +129,14 @@ holes, ACC_h, TMS_h, HM_h = helper.per_hole_matrix([OUT_HOL[c] for c in CONFIGS]
 X_HOLE = {"acc": ACC_h, "t_ms": TMS_h, "hm": HM_h}
 print(f"\nMatriz por agujero: {len(holes)} agujeros x {len(CONFIGS)} configuraciones")
 
-# Comparaciones fijadas: IIR vs Raw dentro de cada modelo, y modelos entre sí dentro de cada representación
+
 PAIRS = [(f"{m}_raw", f"{m}_iir") for m in MODELS]
 for rep in REPS:
     ms = [f"{m}_{rep}" for m in MODELS]
     PAIRS += [(ms[i], ms[j]) for i in range(len(ms)) for j in range(i + 1, len(ms))]
 
 #%%
-# ==== T3: Friedman por métrica ====
+# ==== T3: Friedman per metric ====
 T3 = pd.DataFrame([{"metric": METRICS[k], **helper.friedman(X_HOLE[k])} for k in METRICS])
 print("\n==== T3 - Friedman (holdout, tau = %.2f, n = agujeros) ====" % TAU_MAIN)
 print(T3.to_string(index=False, formatters={"chi2": "{:.2f}".format, "p": "{:.2e}".format,
