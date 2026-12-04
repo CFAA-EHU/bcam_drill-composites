@@ -24,37 +24,57 @@ MIN_T        = 14000                               # search from 1.4 s (ignore e
 K_DERIV2     = 8.0                                 # threshold = K_DERIV2 * mean squared derivative in the stable zone
 PERSIST_N    = 60                                  # consecutive samples above the threshold
 END_GUARD    = 2000                                # do not search in the last 200 ms
+LOOKBACK = 1000                                    # max. 100 ms back when the condition already holds at the search start
+
 
 
 # === Functions ===
 def detect_t1(lp):
-    """First sample after MIN_T where the low-pass force exceeds mean + K_SIGMA * sd of the first IDLE_N samples."""
+    """Start of the first segment above mean + K_SIGMA * sd (first IDLE_N samples) that reaches MIN_T or later.
+    If the force is already above the threshold at MIN_T, go back to the start of that segment (max. LOOKBACK)."""
     t1 = np.full(len(lp), -1, dtype=int)
+    n_back, n_limit = 0, 0
     for h, sig in enumerate(lp):
         theta = sig[:IDLE_N].mean() + K_SIGMA * sig[:IDLE_N].std()
-        cross = np.flatnonzero(sig[MIN_T:] > theta)
-        if len(cross):
-            t1[h] = cross[0] + MIN_T
+        above = sig > theta
+        cross = np.flatnonzero(above[MIN_T:])
+        if not len(cross):
+            continue
+        i = cross[0] + MIN_T
+        if i == MIN_T:
+            n_back += 1
+            while i > MIN_T - LOOKBACK and above[i - 1]:
+                i -= 1
+            n_limit += int(i == MIN_T - LOOKBACK)
+        t1[h] = i
+    print(f"    t1: {n_back} holes above the threshold at MIN_T, {n_limit} reached the lookback limit")
     return t1
 
 
 def detect_t2(lp, tool):
-    """First run of PERSIST_N samples whose squared derivative exceeds K_DERIV2 times its mean
-    in the stable zone of the first material; the search starts at the end of that zone."""
+    """First run of PERSIST_N samples whose squared derivative exceeds K_DERIV2 times its mean in the stable
+    zone of the first material. If the run is already active at the end of that zone, go back to its start."""
     m0, m1 = helper.cuts_[(tool, helper.entry_material_[tool])]
-    lp_n   = lp - lp[:, m0:m1].mean(axis=1, keepdims=True)     # level of the stable zone removed
-    d2     = np.gradient(lp_n, axis=1) ** 2
+    d2     = np.gradient(lp, axis=1) ** 2
     end    = lp.shape[1] - END_GUARD
     t2     = np.full(len(lp), -1, dtype=int)
+    n_back = 0
     for h in range(len(lp)):
         noise = d2[h, m0:m1].mean()
         if m1 >= end or noise == 0:
             continue
-        run  = np.convolve((d2[h, m1:end] > K_DERIV2 * noise).astype(np.int8),
-                           np.ones(PERSIST_N, dtype=np.int8), mode="valid")
-        hits = np.flatnonzero(run >= PERSIST_N)
-        if len(hits):
-            t2[h] = hits[0] + m1
+        above = d2[h] > K_DERIV2 * noise
+        run   = np.convolve(above[m1:end].astype(np.int8), np.ones(PERSIST_N, dtype=np.int8), mode="valid")
+        hits  = np.flatnonzero(run >= PERSIST_N)
+        if not len(hits):
+            continue
+        i = hits[0] + m1
+        if i == m1 and above[m1 - 1]:
+            n_back += 1
+            while i > max(m0, m1 - LOOKBACK) and above[i - 1]:
+                i -= 1
+        t2[h] = i
+    print(f"    t2: {n_back} holes with the run already active at the end of the stable zone")
     return t2
 
 

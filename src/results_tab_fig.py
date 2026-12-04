@@ -65,7 +65,7 @@ for k in META_KEYS:
     assert np.array_equal(dev[k], hol[k]), f"Metadata '{k}' different between dev and holdout"
 print(f"Model Fitting: {len(idx_dev)} events | Holdout: {len(idx_hol)} events")
 
-#%%
+
 # ==== Functions ====
 def outcomes(r, idx, cfg, tau=TAU_MAIN, rule=RULE_MAIN):
     m, rep = cfg.split("_")
@@ -109,7 +109,7 @@ def save_table(df, name):
 boots_dev = helper.boot_indices(helper.hole_uid(dev["tool"][idx_dev], dev["hole"][idx_dev]), N_BOOT, SEED)
 boots_hol = helper.boot_indices(helper.hole_uid(hol["tool"][idx_hol], hol["hole"][idx_hol]), N_BOOT, SEED)
 
-#%%
+
 # ==== T1: Metrics for Development (Supplementary Info) ====
 rows = []
 for m in ETSC_MODELS:
@@ -126,7 +126,7 @@ T1 = pd.DataFrame(rows)
 show(T1, "T1 - Development Metrics (Interval Rule and using Mean)")
 save_table(T1, "T1_development")
 
-#%%
+
 # ==== T2: Holdout at select comparison baseline ====
 OUT_HOL = {cfg: outcomes(hol, idx_hol, cfg) for cfg in CONFIGS}
 T2 = pd.DataFrame([{"model": MODELS[cfg.split("_")[0]], "signal": REPS[cfg.split("_")[1]],
@@ -134,7 +134,7 @@ T2 = pd.DataFrame([{"model": MODELS[cfg.split("_")[0]], "signal": REPS[cfg.split
 show(T2, f"T2 - Holdout, tau = {TAU_MAIN} (interval rule; TEASER with its rule)")
 save_table(T2, "T2_holdout")
 
-#%%
+
 # ==== T2b: threshold baseline (descriptive, outside the pre-registered tests) ====
 T2b = pd.DataFrame([{"model": "Threshold", "signal": REPS[rep], "set": name,
                      **summary(outcomes(r, idx, f"thr_{rep}"), boots)}
