@@ -1,4 +1,3 @@
-#%%
 # ==== Imports ====
 import os
 import numpy as np
@@ -13,14 +12,14 @@ import plot_format  # noqa: F401  (figure style)
 pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", 20)
 
-#%%
+
 # ==== Data ====
 ROOT    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # repository root (parent of src/)
 RES_DIR = os.path.join(ROOT, "results")
 TAB_DIR = os.path.join(RES_DIR, "tables")
 FIG_DIR = os.path.join(ROOT, "images")
 
-#%%
+
 # ==== Settings ====
 N_SNAPS   = 20
 TAUS      = [0.75, 0.90, 0.95, 0.99]
@@ -36,7 +35,7 @@ REPS        = {"raw": "Raw", "iir": "IIR"}
 ETSC_MODELS = ("freq", "bayes", "mrocket")
 CONFIGS     = [f"{m}_{r}" for m in MODELS for r in REPS]      # model configurations (pre-registered tests)
 
-#%%
+
 # ==== Load Results Data ====
 META_KEYS = ("y", "tool", "hole", "ev", "row_pos", "reserved")
 
@@ -144,7 +143,7 @@ T2b = pd.DataFrame([{"model": "Threshold", "signal": REPS[rep], "set": name,
 show(T2b, "T2b - Threshold baseline (operator rule)")
 save_table(T2b, "T2b_threshold")
 
-#%%
+
 # ==== Non-parametric statistics test ====
 METRICS = {"acc": "Accuracy", "t_ms": "Decision time (ms)", "hm": "HM"}
 
@@ -158,7 +157,7 @@ for rep in REPS:
     ms = [f"{m}_{rep}" for m in MODELS]
     PAIRS += [(ms[i], ms[j]) for i in range(len(ms)) for j in range(i + 1, len(ms))]
 
-#%%
+
 # ==== T3: Friedman per metric ====
 T3 = pd.DataFrame([{"metric": METRICS[k], **helper.friedman(X_HOLE[k])} for k in METRICS])
 print("\n==== T3 - Friedman (holdout, tau = %.2f, n = holes) ====" % TAU_MAIN)
@@ -166,7 +165,7 @@ print(T3.to_string(index=False, formatters={"chi2": "{:.2f}".format, "p": "{:.2e
                                              "W": "{:.3f}".format}))
 save_table(T3, "T3_friedman")
 
-#%%
+
 # ==== T4: paired Wilcoxon post-hoc tests with Holm correction (per metric) ====
 fmt_p = lambda p: "< 0.0001" if p < 1e-4 else f"{p:.4f}"          # 4 decimals, no scientific notation
 label = lambda c: f"{MODELS[c.split('_')[0]]} {REPS[c.split('_')[1]]}"
@@ -189,7 +188,6 @@ print(view[["metric", "A", "B", "mean_A", "mean_B", "n_diff", "W", "p", "p_holm"
       .to_string(index=False))
 save_table(T4, "T4_wilcoxon")
 
-#%%
 # ==== Config figures ====
 os.makedirs(FIG_DIR, exist_ok=True)
 
@@ -200,7 +198,6 @@ MIN_DECIDED = 10
 def save(fig, name):
     fig.savefig(os.path.join(FIG_DIR, f"{name}.svg"), bbox_inches="tight")
 
-#%%
 # ==== F1: Mean vs Confidence Rule on 95% ====
 plt.rcParams["hatch.linewidth"] = 0.5
 RULE_HATCH = {"interval": "", "mean": "///", "own": "..."}
@@ -247,7 +244,6 @@ fig.tight_layout(rect=(0, 0, 1, 0.96))
 save(fig, "F1_holdout_rules")
 plt.show()
 
-#%%
 # ==== F2: Metrics on time (tau : 95%) ====
 MARKERS = {"Freq LR": "o", "Bayes LR": "s", "MiniRocket": "^", "TEASER": "D"}
 
@@ -275,13 +271,12 @@ fig.tight_layout(rect=(0, 0, 1, 0.96))
 save(fig, "F2_holdout_time")
 plt.show()
 
-#%%
 # ==== F3: accuracy-time trade-off across thresholds ====
 PLANE = pd.DataFrame([{"cfg": f"{m}_{rep}", "tau": tau,
                        **helper.aggregate(outcomes(hol, idx_hol, f"{m}_{rep}", tau, RULE_MAIN), N_SNAPS)}
                       for m in ETSC_MODELS for rep in REPS for tau in TAUS])
 
-YLIM3 = {"raw": (60, 100.5), "iir": (92, 100.3)}
+YLIM3 = {"raw": (55, 100.5), "iir": (96, 100.3)}
 
 fig, axes = plt.subplots(1, 2, figsize=(7.0, 3.6), sharex=True)
 for c, rep in enumerate(REPS):

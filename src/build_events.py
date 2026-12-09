@@ -16,10 +16,12 @@ os.chdir(ROOT)                                     # helper reads data/raw and d
 TOOLS        = [2, 3, 4, 5]
 WIN_SAMP     = 2000                                # 200 ms window from t* (10 kHz)
 RESERVED_POS = [0, 6]                              # hold-out row positions
+
 # Contact detection (t1): level of the low-pass force above the idle baseline
-IDLE_N       = 2000                                # first 200 ms: baseline mean and sd
-K_SIGMA      = 5.0
-MIN_T        = 14000                               # search from 1.4 s (ignore earlier false positives)
+IDLE_N       = 2000                                # first 200 ms: reference mean squared derivative (air)
+K_DERIV1     = 50.0                                # threshold = K_DERIV1 * mean squared derivative in air
+MIN_T        = 13000                               # search from 1.3 s (ignore earlier transients)
+
 # Material transition (t2): squared derivative of the low-pass force
 K_DERIV2     = 8.0                                 # threshold = K_DERIV2 * mean squared derivative in the stable zone
 PERSIST_N    = 60                                  # consecutive samples above the threshold
@@ -30,26 +32,29 @@ LOOKBACK = 1000                                    # max. 100 ms back when the c
 
 # === Functions ===
 def detect_t1(lp):
-    """Start of the first segment above mean + K_SIGMA * sd (first IDLE_N samples) that reaches MIN_T or later.
-    If the force is already above the threshold at MIN_T, go back to the start of that segment (max. LOOKBACK)."""
-    t1 = np.full(len(lp), -1, dtype=int)
-    n_back, n_limit = 0, 0
-    for h, sig in enumerate(lp):
-        theta = sig[:IDLE_N].mean() + K_SIGMA * sig[:IDLE_N].std()
-        above = sig > theta
-        cross = np.flatnonzero(above[MIN_T:])
-        if not len(cross):
+    """First run of PERSIST_N samples after MIN_T whose squared derivative exceeds K_DERIV1 times its mean
+    in the first IDLE_N samples (drill in air). If the run is already active at MIN_T, go back to its start."""
+    d2     = np.gradient(lp, axis=1) ** 2
+    end    = lp.shape[1] - END_GUARD
+    t1     = np.full(len(lp), -1, dtype=int)
+    n_back = 0
+    for h in range(len(lp)):
+        noise = d2[h, :IDLE_N].mean()
+        if noise == 0:
             continue
-        i = cross[0] + MIN_T
-        if i == MIN_T:
+        above = d2[h] > K_DERIV1 * noise
+        run   = np.convolve(above[MIN_T:end].astype(np.int8), np.ones(PERSIST_N, dtype=np.int8), mode="valid")
+        hits  = np.flatnonzero(run >= PERSIST_N)
+        if not len(hits):
+            continue
+        i = hits[0] + MIN_T
+        if i == MIN_T and above[MIN_T - 1]:
             n_back += 1
             while i > MIN_T - LOOKBACK and above[i - 1]:
                 i -= 1
-            n_limit += int(i == MIN_T - LOOKBACK)
         t1[h] = i
-    print(f"    t1: {n_back} holes above the threshold at MIN_T, {n_limit} reached the lookback limit")
+    print(f"    t1: {n_back} holes with the run already active at MIN_T, earliest t1 = {t1[t1 >= 0].min() / 1e4:.3f} s")
     return t1
-
 
 def detect_t2(lp, tool):
     """First run of PERSIST_N samples whose squared derivative exceeds K_DERIV2 times its mean in the stable
@@ -122,7 +127,8 @@ contact_points = {int(t): {"t1": t_star[t][0].tolist(), "t2": t_star[t][1].tolis
 contact_points["_meta"] = {
     "fs": 10_000, "entry_material": helper.entry_material_,
     "cuts": {f"{t},{m}": list(v) for (t, m), v in helper.cuts_.items()},
-    "K_DERIV2": K_DERIV2, "PERSIST_N": PERSIST_N,
+    "IDLE_N": IDLE_N, "MIN_T": MIN_T, "LOOKBACK": LOOKBACK,
+    "K_DERIV1": K_DERIV1, "K_DERIV2": K_DERIV2, "PERSIST_N": PERSIST_N,
 }
 with open(CP_FILE, "w") as f:
     json.dump(contact_points, f, indent=2)

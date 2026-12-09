@@ -12,7 +12,7 @@ scripts from such paths).
 ## Pipeline
 
 ```
-data/raw (Kistler CSV, tracked with DVC)
+data/raw (Kistler CSV)
  └─ src/preprocess/segmentation.py → data/preprocessed/segmentation.json      
      └─ src/build_events.py        → contact_points.json, events.npz
          ├─ src/threshold_rule.py  → results/results_thr_{develop,holdout}.npz
@@ -29,12 +29,12 @@ data/raw (Kistler CSV, tracked with DVC)
 Run order:
 
 ```bash
-dvc repro                               # segmentation.json (only if missing)
+
 python src/build_events.py
 python src/threshold_rule.py
 python src/linear_models.py
 python src/TEASER.py
-python src/miniRocket.py                # long run (hours); resumes from finished tasks
+python src/miniRocket.py                
 python src/merge_results.py
 python src/results_tab_fig.py
 python src/spectra_analysis.py
