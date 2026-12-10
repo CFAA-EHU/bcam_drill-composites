@@ -25,7 +25,7 @@ print(f"Tool {TOOL}: {len(data)} holes" + (" (development rows only)" if DEV_ONL
 # === Constants & Setup ===
 FS        = 1 / dt
 F_MAX     = 700                                    # Hz, upper limit (last band ends at 610 Hz)
-MATERIALS = {"a": "Aluminium", "c": "CFRP"}
+MATERIALS = {"a": "Aluminum", "c": "CFRP"}
 COLORS    = {"a": "#1f77b4", "c": "#d62728"}
 BANDS     = [(0, p["wp"]) if np.isscalar(p["wp"]) else tuple(p["wp"]) for p in helper.filt_pmts_]
 

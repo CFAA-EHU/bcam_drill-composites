@@ -26,46 +26,51 @@ FS        = 1 / dt
 SNAP_SAMP = 100
 N_SNAPS   = 20
 T1, T2    = cp[str(TOOL)]["t1"][HOLE], cp[str(TOOL)]["t2"][HOLE]       # detected instants (samples)
+IDLE_N    = cp["_meta"]["IDLE_N"]
+K_DERIV1  = cp["_meta"]["K_DERIV1"]
 K_DERIV2  = cp["_meta"]["K_DERIV2"]
 PERSIST_N = cp["_meta"]["PERSIST_N"]
 M0, M1    = cp["_meta"]["cuts"][f"{TOOL},{cp['_meta']['entry_material'][str(TOOL)]}"]   # stable zone of layer 1
 C_SIG, C_EV1, C_EV2 = "#046AF0", "#009E73", "#E69F00"
+C_TH1, C_TH2 = "purple", "blue"                    # contact and transition thresholds
 
 
 # === Script ===
-# Squared derivative and threshold exactly as in the detection of t2 (build_events.py), in (N/s)^2
-d2    = np.gradient(lp - lp[M0:M1].mean()) ** 2 * FS ** 2
-theta = K_DERIV2 * d2[M0:M1].mean()
-t     = np.arange(len(lp)) * dt
-T2c   = T2 + PERSIST_N - 1                          # last sample of the run: t2 is confirmed here
+# Squared derivative and thresholds exactly as in build_events.py, in (N/s)^2
+d2     = np.gradient(lp) ** 2 * FS ** 2
+theta1 = K_DERIV1 * d2[:IDLE_N].mean()              # first contact: reference = drill in air
+theta2 = K_DERIV2 * d2[M0:M1].mean()                # transition: reference = stable zone of layer 1
+t      = np.arange(len(lp)) * dt
+T1c    = T1 + PERSIST_N - 1                         # last sample of each run: the event is confirmed here
+T2c    = T2 + PERSIST_N - 1
 
 
 # === Results ===
 os.makedirs(FIG_DIR, exist_ok=True)
 
-# ---- Figure: detection of the events ----
+# ---- Figure: detection of the events (labels t1*, t2* are added with overpic) ----
 fig, ax1 = plt.subplots(figsize=(7.0, 3.5))
 ax2 = ax1.twinx()
 ax1.plot(t[:len(raw)], raw, color="tab:blue", alpha=0.35, lw=0.8, label="Original")
 ax1.plot(t, lp, color="red", lw=1.5, label="Filtered")
 ax1.axvspan(M0 * dt, M1 * dt, color="0.85", lw=0, zorder=0, label="Stable zone (layer 1)")
-for ti, lab in ((T1, r"$t^*_1$"), (T2, r"$t^*_2$")):
+for ti in (T1, T2):
     ax1.axvline(ti * dt, color="black", ls="--", lw=1.0)
-    ax1.annotate(lab, (ti * dt, 0.0), xycoords=("data", "axes fraction"), xytext=(3, 5),
-                 textcoords="offset points", fontsize=9)
 
 x0, x1 = T1 * dt - 0.3, T2 * dt + 0.5
 vis    = (t >= x0) & (t <= x1)
 ymax   = 1.05 * d2[vis].max()
-ax2.axhline(theta, color="blue", ls="--", lw=1.0, zorder=1, label=r"Threshold $\theta$")
+ymin   = -0.03 * ymax                               # small margin so that theta1 (close to 0) is visible
+off    = 0.04 * ymax                                # markers just above the points
 ax2.plot(t, d2, color="green", lw=1.0, zorder=2, label=r"$(\mathrm{d}\tilde{F}_z/\mathrm{d}t)^2$")
-off = 0.04 * ymax                                                       # markers just above the points
-ax2.plot([T1 * dt, T2c * dt], [d2[T1] + off, d2[T2c] + off], "v", ms=8, color="gold",
+ax2.hlines(theta1, x0, T1 * dt, color=C_TH1, ls="--", lw=1.5, zorder=4, label=r"Threshold $\theta_1$ (air)")
+ax2.hlines(theta2, M1 * dt, x1, color=C_TH2, ls="--", lw=1.0, zorder=3, label=r"Threshold $\theta_2$ (layer 1)")
+ax2.plot([T1c * dt, T2c * dt], [d2[T1c] + off, d2[T2c] + off], "v", ms=8, color="gold",
          mec="black", mew=0.6, zorder=10)
 
 ax1.set_xlim(x0, x1)
 ax1.set_ylim(bottom=-20)
-ax2.set_ylim(0, ymax)
+ax2.set_ylim(ymin, ymax)
 ax1.set_xlabel("Time (s)")
 ax1.set_ylabel(r"Force $F_z$ (N)")
 ax2.set_ylabel(r"$(\mathrm{d}\tilde{F}_z/\mathrm{d}t)^2$ (N$^2$/s$^2$)")
@@ -73,7 +78,7 @@ ax1.grid(alpha=0.2)
 
 h1, l1 = ax1.get_legend_handles_labels()
 h2, l2 = ax2.get_legend_handles_labels()
-ax1.legend(h1 + h2, l1 + l2, loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=4,
+ax1.legend(h1 + h2, l1 + l2, loc="lower center", bbox_to_anchor=(0.5, 1.02), ncol=3,
            fontsize=7, frameon=False)
 fig.tight_layout()
 fig.savefig(os.path.join(FIG_DIR, "derivative.svg"), bbox_inches="tight")
