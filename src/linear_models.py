@@ -5,22 +5,19 @@ import warnings
 import numpy as np
 import cmdstanpy
 from joblib import Parallel, delayed
-from scipy import special                          # special.expit (module reference: safe for joblib workers)
+from scipy import special                         
 from sklearn.linear_model import LogisticRegressionCV, LogisticRegression
 from sklearn.model_selection import GroupKFold
 
 import helper
 
-# Silence known, harmless warnings here and in the parallel workers (they inherit the environment):
-# RuntimeWarning (nanpercentile on rows without data), UserWarning (sklearn: l1_ratio unused with l2),
-# DeprecationWarning (sklearn: float(C_) on a 1-element array).
 os.environ["PYTHONWARNINGS"] = "ignore::RuntimeWarning,ignore::UserWarning,ignore::DeprecationWarning"
 warnings.simplefilter("ignore", (RuntimeWarning, UserWarning, DeprecationWarning))
 cmdstanpy.disable_logging()                                   # no per-chain INFO messages
 
 # === Data ===
 # events.npz: 200 ms windows from the detected instant t* (10 kHz) and their metadata.
-ROOT        = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # repository root (parent of src/)
+ROOT        = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   
 EVENTS_FILE = os.path.join(ROOT, "events.npz")
 STAN_FILE   = os.path.join(ROOT, "src", "logit_dyn.stan")
 OUT_DIR     = os.path.join(ROOT, "results")

@@ -11,7 +11,7 @@ from sklearn.model_selection import GroupKFold
 
 import helper
 
-# Silence known, harmless warnings (sklearn: l1_ratio unused with l2; float(C_) on a 1-element array).
+
 os.environ["PYTHONWARNINGS"] = "ignore::UserWarning,ignore::DeprecationWarning,ignore::FutureWarning"
 warnings.simplefilter("ignore", (UserWarning, DeprecationWarning, FutureWarning))
 
@@ -31,8 +31,6 @@ TS       = {"raw": E["raw"][:, None, :].astype(np.float32),     # (events, chann
             "iir": E["iir"].astype(np.float32)}
 
 # === Constants & Setup ===
-# TEASER-LR: TEASER (aeon) with the Freq LR classifier as its estimator (one fit per classification
-# point, no bootstrap), to isolate the effect of the stopping rule.
 SNAP_SAMP  = 100                                   # samples per snapshot at 10 kHz
 N_SNAPS    = 20                                    # 200 ms window
 CLASS_PTS  = [(s + 1) * SNAP_SAMP for s in range(N_SNAPS)]

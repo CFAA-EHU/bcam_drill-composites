@@ -7,9 +7,9 @@ import helper
 import plot_format  # noqa: F401  (figure style)
 
 # === Data ===
-ROOT    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # repository root (parent of src/)
+ROOT    = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  
 FIG_DIR = os.path.join(ROOT, "images")
-os.chdir(ROOT)                                     # helper reads data/raw and data/preprocessed relative to the root
+os.chdir(ROOT)                                     
 
 TOOL         = 2
 DEV_ONLY     = True                                # exclude the hold-out rows

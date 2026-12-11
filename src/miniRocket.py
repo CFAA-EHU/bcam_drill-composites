@@ -1,7 +1,7 @@
 # === Imports ===
 import os
 
-# One BLAS thread per process: the parallelism is across tasks (see N_JOBS). Must be set before numpy.
+
 for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(var, "1")
 
@@ -16,8 +16,7 @@ from sklearn.model_selection import GroupKFold
 
 import helper
 
-# Silence known, harmless warnings here and in the parallel workers (they inherit the environment):
-# RuntimeWarning (nanpercentile on rows without data), UserWarning / DeprecationWarning (sklearn).
+
 os.environ["PYTHONWARNINGS"] = "ignore::RuntimeWarning,ignore::UserWarning,ignore::DeprecationWarning"
 warnings.simplefilter("ignore", (RuntimeWarning, UserWarning, DeprecationWarning))
 

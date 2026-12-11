@@ -5,6 +5,8 @@
 *.Rproj
 .vscode/
 images/*_Report/
+results/minirocket_tasks/
+src/reports
 *__pycache__/
 *stan_output/
 src/logit
