@@ -70,9 +70,7 @@ Shared functions imported by the other scripts.
 ### `src/build_events.py`
 Builds the dataset used by all models.
 1. Loads $F_z$ for each tool, removes the sensor offset and applies the filter bank.
-2. Detects the first contact $t^*_1$ (low-pass force above mean + 5 sd of the first 200 ms, searched from
-   1.4 s) and the material transition $t^*_2$ (first sample of the first run of 60 samples in which the
-   squared derivative of the low-pass force exceeds 8 times its mean in the stable zone of the first layer).
+2. Detects the first contact $t^*_1$ and the material transition $t^*_2$.
 3. Extracts the 200 ms windows of both events (raw force and filter bank), with labels and metadata, and
    marks the hold-out rows.
 
@@ -150,7 +148,7 @@ Amplitude spectra of the force in the stable zone of each material for one tool 
 the pass bands of the filter bank. **Output:** `images/F0_spectra_tool2.svg`.
 
 ### `src/fig_derivative_snapshot.py`
-Detection of both events for one hole (force, squared derivative, threshold $\theta$ and stable zone), and
+Detection of both events for one hole (force, squared derivative, thresholds $\theta_1$, $\theta_2$ and stable zone), and
 the 20 snapshots of both windows with a zoom on event 1.
 **Outputs:** `images/derivative.svg`, `images/snapshots.svg`.
 
@@ -167,5 +165,5 @@ matplotlib. Inkscape is only needed for the PDF conversion.
 ## Reproducibility
 
 - All random steps are seeded: snapshot sampling positions, bootstrap replicates, MiniRocket kernels,
-  Stan (optimisation and Laplace draws) and TEASER.
+  Stan (optimization and Laplace draws) and TEASER.
 - `build_events.py`, `threshold_rule.py` and the evaluation are deterministic.

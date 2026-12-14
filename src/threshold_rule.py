@@ -9,8 +9,9 @@ import helper
 
 # === Data ===
 # events.npz: 200 ms windows from the detected instant t* (10 kHz) and their metadata.
-EVENTS_FILE = "events.npz"
-OUT_DIR     = "results"
+ROOT        = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # repository root (parent of src/)
+EVENTS_FILE = os.path.join(ROOT, "events.npz")
+OUT_DIR     = os.path.join(ROOT, "results")
 
 E        = np.load(EVENTS_FILE)
 y        = E["y"].astype(int)
