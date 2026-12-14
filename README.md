@@ -5,9 +5,7 @@ Code for the early time-series classification (ETSC) study that identifies the m
 (aluminum or CFRP) from short prefixes of the thrust force $F_z$, at the first contact with the stack
 (event 1) and at the transition between layers (event 2).
 
-Every script runs end to end from the repository root (`python src/<script>.py`) and resolves its paths
-from its own location. The repository folder name should not contain spaces (some editors fail to launch
-scripts from such paths).
+Every script runs end to end from the repository root (`python src/<script>.py`).
 
 ## Pipeline
 
