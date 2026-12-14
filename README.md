@@ -1,40 +1,89 @@
-# Drilling Project Composites
-# Early material identification in one-shot drilling of CFRP/Al stacks
+# Early material identification in one-shot drilling of Al/CFRP stacks
 
 Code for the early time-series classification (ETSC) study that identifies the material being drilled
 (aluminum or CFRP) from short prefixes of the thrust force $F_z$, at the first contact with the stack
 (event 1) and at the transition between layers (event 2).
 
-Every script runs end to end from the repository root (`python src/<script>.py`).
+Every script runs end to end from the repository root (`python src/<script>.py`) and resolves its
+paths from its own location.
+
+## Data availability
+
+The raw thrust-force records (Kistler CSV, ~10 GB) were provided by IDEKO Research Center
+and cannot be shared yet. The event windows used by all models are included in this repository
+as `events.npz` (68 MB), stored with [Git LFS](https://git-lfs.com).
+`contact_points.json` (detected instants and detection settings) is also included.
+
+With `events.npz`, all models, tables and result figures can be reproduced (from
+`src/threshold_rule.py` onwards). `src/preprocess/segmentation.py`, `src/build_events.py`,
+`src/spectra_analysis.py` and `src/fig_derivative_snapshot.py` require the raw records and
+are included for transparency.
+
+### Getting `events.npz`
+
+Install Git LFS once per machine before cloning:
+
+```bash
+git lfs install
+git clone https://github.com/CFAA-EHU/bcam_drill-composites.git
+```
+
+If the repository was cloned without Git LFS, `events.npz` is a small file
+(~130 bytes) instead of the data, and `np.load` fails. In that case run, from the
+repository root:
+
+```bash
+git lfs install
+git lfs pull
+```
+
+Check that the file is complete:
+
+```bash
+ls -lh events.npz         # ~65 MB, not ~130 bytes
+sha256sum events.npz      # expected: <checksum>
+```
 
 ## Pipeline
 
 ```
+[requires the raw records (not included yet)]
 data/raw (Kistler CSV)
- └─ src/preprocess/segmentation.py → data/preprocessed/segmentation.json      
-     └─ src/build_events.py        → contact_points.json, events.npz
-         ├─ src/threshold_rule.py  → results/results_thr_{develop,holdout}.npz
-         ├─ src/linear_models.py   → results/results_lr_{develop,holdout}.npz
-         ├─ src/TEASER.py          → results/results_teaser_{develop,holdout}.npz
-         └─ src/miniRocket.py      → results/results_mr_{develop,holdout}.npz
-             └─ src/merge_results.py   → results/results_all_{develop,holdout}.npz
-                 └─ src/results_tab_fig.py → results/tables/*.csv, images/F1–F3 (.svg)
- src/spectra_analysis.py         → images/F0_spectra_tool2.svg
- src/fig_derivative_snapshot.py  → images/derivative.svg, images/snapshots.svg
- images/svg_to_pdf.sh            → images/pdf_output/*.pdf
+ └─ src/preprocess/segmentation.py → data/preprocessed/segmentation.json
+     └─ src/build_events.py        → contact_points.json, events.npz   (both included)
+ src/spectra_analysis.py           → images/F0_spectra_tool2.svg
+ src/fig_derivative_snapshot.py    → images/derivative.svg, images/snapshots.svg
+
+[reproducible from the included events.npz]
+events.npz
+ ├─ src/threshold_rule.py  → results/results_thr_{develop,holdout}.npz
+ ├─ src/linear_models.py   → results/results_lr_{develop,holdout}.npz
+ ├─ src/TEASER.py          → results/results_teaser_{develop,holdout}.npz
+ └─ src/miniRocket.py      → results/results_mr_{develop,holdout}.npz
+     └─ src/merge_results.py   → results/results_all_{develop,holdout}.npz
+         └─ src/results_tab_fig.py → results/tables/*.csv, images/F1–F3 (.svg)
+ images/svg_to_pdf.sh      → images/pdf_output/*.pdf
 ```
 
-Run order:
+## Run order
+
+From the included `events.npz`:
 
 ```bash
-
-python src/build_events.py
 python src/threshold_rule.py
 python src/linear_models.py
 python src/TEASER.py
-python src/miniRocket.py                
+python src/miniRocket.py
 python src/merge_results.py
 python src/results_tab_fig.py
+bash images/svg_to_pdf.sh        # optional: requires inkscape
+```
+
+With access to the raw records (`data/raw`), the dataset and the remaining figures are built with:
+
+```bash
+python src/preprocess/segmentation.py data/raw
+python src/build_events.py --overwrite
 python src/spectra_analysis.py
 python src/fig_derivative_snapshot.py
 ```
@@ -100,7 +149,7 @@ Requires CmdStan. **Outputs:** `results/results_lr_{develop,holdout}.npz`
 (`freq_*` / `bayes_*` `_mean`, `_lo`, `_hi`, and the chosen `freq_*_C`).
 
 ### `src/TEASER.py`
-TEASER-LR: TEASER (aeon) with the Freq LR classifier as its estimator (one fit per classification point,
+TEASER (aeon) with the Freq LR classifier as its estimator (one fit per classification point,
 same features and $C$ selection), to isolate the effect of the stopping rule. The one-class SVM is trained
 on out-of-fold probabilities grouped by row position on the correct prefix. Decisions follow TEASER's own
 rule.
@@ -153,9 +202,7 @@ the 20 snapshots of both windows with a zoom on event 1.
 ### `src/plot_format.py`
 Matplotlib style shared by all figures.
 
-
 ## Environment
-
 `env.yml` (conda). Versions used for the reported results: Python 3.12+, numpy 2.1.3, scikit-learn 1.6.1,
 aeon 1.6.0, numba 0.61.2, cmdstanpy 1.3.0 with CmdStan 2.40.0, scipy, pandas, statsmodels, pywavelets,
 matplotlib. Inkscape is only needed for the PDF conversion.
@@ -163,5 +210,5 @@ matplotlib. Inkscape is only needed for the PDF conversion.
 ## Reproducibility
 
 - All random steps are seeded: snapshot sampling positions, bootstrap replicates, MiniRocket kernels,
-  Stan (optimization and Laplace draws) and TEASER.
+  Stan (optimization and Laplace draws), and TEASER.
 - `build_events.py`, `threshold_rule.py` and the evaluation are deterministic.

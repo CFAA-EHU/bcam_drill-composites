@@ -13,6 +13,7 @@ src/logit
 Articulo/
 *.joblib
 *.npz
+!events.npz
 src/reports
 .Rhistory
 Findings.md
