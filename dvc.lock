@@ -1,0 +1,19 @@
+schema: '2.0'
+stages:
+  segment:
+    cmd: python3 src/preprocess/segmentation.py data/raw
+    deps:
+    - path: data/raw
+      hash: md5
+      md5: 1057e03f821c689352c9f4a88006c574.dir
+      size: 9883762193
+      nfiles: 65
+    - path: src/preprocess/segmentation.py
+      hash: md5
+      md5: a11976b2c78acbe478e25ba66ddb0280
+      size: 2649
+    outs:
+    - path: data/preprocessed/segmentation.json
+      hash: md5
+      md5: f5320f67eced1a465115d40ef1717762
+      size: 14576
