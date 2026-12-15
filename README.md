@@ -11,7 +11,7 @@ paths from its own location.
 
 The raw thrust-force records (Kistler CSV, ~10 GB) were provided by IDEKO Research Center
 and cannot be shared yet. The event windows used by all models are included in this repository
-as `events.npz` (68 MB), stored with [Git LFS](https://git-lfs.com).
+as `events.npz` (~68 MB), stored with [Git LFS](https://git-lfs.com).
 `contact_points.json` (detected instants and detection settings) is also included.
 
 With `events.npz`, all models, tables and result figures can be reproduced (from
